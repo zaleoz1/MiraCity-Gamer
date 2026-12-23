@@ -62,6 +62,7 @@ var _shop_list: VBoxContainer = null
 var _pause_modal: Control = null
 var _pause_info: Label = null
 var _p_sound: Button = null
+var _p_truck_sound: Button = null
 var _p_gfx: Button = null
 var _p_aim: Button = null
 var _p_num: Button = null
@@ -80,12 +81,15 @@ var _map_modal: Control = null
 var _map_info: Label = null
 var _map_clear: Button = null
 var _map_legend: PanelContainer = null
+var _map_district_list: VBoxContainer = null
 var _map_poi_list: VBoxContainer = null
+var _map_food_list: VBoxContainer = null
 
 var _radio_modal: Control = null
 var _radio_status: Label = null
 var _radio_portable_btn: Button = null
 var _radio_car_out_btn: Button = null
+var _radio_trucks_btn: Button = null
 var _radio_list: VBoxContainer = null
 var _radio_in_name: LineEdit = null
 var _radio_in_genre: LineEdit = null
@@ -507,6 +511,14 @@ func _build_pause_modal() -> void:
 		GState.save_mgr.save_game())
 	_p_cfg_box.add_child(_p_sound)
 
+	_p_truck_sound = _make_btn("Som dos carros de som: ligado", false, 12)
+	_p_truck_sound.pressed.connect(func():
+		GState.audio.init_audio()
+		GState.audio.set_sound_trucks(not bool(GState.audio.AU.get("soundTrucks", true)))
+		_p_truck_sound.text = "Som dos carros de som: " + ("ligado" if bool(GState.audio.AU.get("soundTrucks", true)) else "desligado")
+		GState.save_mgr.save_game())
+	_p_cfg_box.add_child(_p_truck_sound)
+
 	_p_gfx = _make_btn("Gráficos: premium (efeitos)", false, 12)
 	_p_gfx.pressed.connect(func():
 		var lvl: int = (GState.renderer.gfx_level() + 2) % 3
@@ -649,11 +661,28 @@ func _build_map_modal() -> void:
 		[Color("#48a64c"), "Praças e Parques"],
 		[Color("#2b88d8"), "Rio Itapecuru"],
 		[Color("#d98aff"), "Rota GPS Ativa"],
+		[Color("#ff922b"), "Máquina / Carrinho de Comida [L]"],
 	]:
 		var sh := HBoxContainer.new(); sh.add_theme_constant_override("separation", 8)
 		var cr := ColorRect.new(); cr.color = sw[0]; cr.custom_minimum_size = Vector2(22, 12); cr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		var sl := Label.new(); sl.text = sw[1]; sl.add_theme_font_size_override("font_size", 12); sl.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
 		sh.add_child(cr); sh.add_child(sl); leg_v.add_child(sh)
+
+	var lh_d := Label.new(); lh_d.text = "BAIRROS DE MIRADOR"
+	lh_d.add_theme_font_size_override("font_size", 12); lh_d.add_theme_color_override("font_color", COL_SUN)
+	leg_v.add_child(lh_d)
+
+	_map_district_list = VBoxContainer.new()
+	_map_district_list.add_theme_constant_override("separation", 4)
+	leg_v.add_child(_map_district_list)
+
+	var lh_f := Label.new(); lh_f.text = "MÁQUINAS DE COMIDA / LANCHE [L]"
+	lh_f.add_theme_font_size_override("font_size", 12); lh_f.add_theme_color_override("font_color", Color("#ff922b"))
+	leg_v.add_child(lh_f)
+
+	_map_food_list = VBoxContainer.new()
+	_map_food_list.add_theme_constant_override("separation", 4)
+	leg_v.add_child(_map_food_list)
 
 	var lh2 := Label.new(); lh2.text = "PONTOS DE MIRADOR (clique p/ ir)"
 	lh2.add_theme_font_size_override("font_size", 12); lh2.add_theme_color_override("font_color", COL_SEA)
@@ -710,6 +739,14 @@ func _build_radio_modal() -> void:
 		GState.player_ctrl.toggle_car_radio_outside()
 		_render_radio())
 	top_row.add_child(_radio_car_out_btn)
+
+	_radio_trucks_btn = _make_btn("Som dos carros de som: ligado", false, 10)
+	_radio_trucks_btn.pressed.connect(func():
+		GState.audio.init_audio()
+		GState.audio.set_sound_trucks(not bool(GState.audio.AU.get("soundTrucks", true)))
+		GState.save_mgr.save_game()
+		_render_radio())
+	vbox.add_child(_radio_trucks_btn)
 
 	_radio_list = VBoxContainer.new()
 	_radio_list.add_theme_constant_override("separation", 6)
@@ -972,6 +1009,8 @@ func _render_radio() -> void:
 		_radio_status.text = "Rádio desligado · Escolha uma das %d estações (tecla R troca rápido)" % lr.stations.size()
 	if _radio_car_out_btn != null:
 		_radio_car_out_btn.text = "Som fora (carro de som · K): " + ("ligado" if bool(GState.audio.AU.get("keepCarRadio", true)) else "desligado")
+	if _radio_trucks_btn != null:
+		_radio_trucks_btn.text = "Som dos carros de som: " + ("ligado" if bool(GState.audio.AU.get("soundTrucks", true)) else "desligado")
 	_clear_box(_radio_list)
 	for i in range(lr.stations.size()):
 		var idx: int = i + 1
@@ -1006,6 +1045,55 @@ func map_is_open() -> bool:
 
 func _populate_map_legend() -> void:
 	if _map_poi_list == null or full_map == null: return
+	if _map_district_list != null:
+		_clear_box(_map_district_list)
+		for d in MiradorWorld.DISTRICTS:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 4)
+			var dcol := Color(str(d["color"]))
+			var d_ref: Dictionary = d
+			var b_view := _make_btn("●  " + str(d["name"]), false, 9, dcol)
+			b_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b_view.custom_minimum_size = Vector2(0, 30)
+			b_view.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b_view.add_theme_font_size_override("font_size", 12)
+			b_view.pressed.connect(func(): full_map.focus_district(d_ref))
+			row.add_child(b_view)
+			var b_go := _make_btn("GPS", false, 9, Color("#c77dff"))
+			b_go.custom_minimum_size = Vector2(46, 30)
+			b_go.add_theme_font_size_override("font_size", 11)
+			b_go.pressed.connect(func(): full_map.route_to_district(d_ref))
+			row.add_child(b_go)
+			_map_district_list.add_child(row)
+	# Lista completa das máquinas / carrinhos de comida no mapa
+	if _map_food_list != null:
+		_clear_box(_map_food_list)
+		var vms: Array = GState.G.get("vending", [])
+		if not vms.is_empty():
+			var pl: Dictionary = GState.G["player"]
+			var f: Dictionary = pl["car"] if pl["car"] != null else pl
+			var best_v: Dictionary = vms[0]; var bd: float = 1e15
+			for vm in vms:
+				var d: float = GMath.dist2(float(f["x"]), float(f["y"]), float(vm["x"]), float(vm["y"]))
+				if d < bd: bd = d; best_v = vm
+			var bv := _make_btn("[L]  Mais próxima (" + GState.world.district_name_at(float(best_v["x"]), float(best_v["y"])) + ")", false, 9, Color("#ff922b"))
+			bv.custom_minimum_size = Vector2(0, 32)
+			bv.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			bv.add_theme_font_size_override("font_size", 12)
+			var vx0: float = float(best_v["x"]); var vy0: float = float(best_v["y"]); var vn0: String = str(best_v["name"])
+			bv.pressed.connect(func(): full_map.focus_and_route(vx0, vy0, vn0))
+			_map_food_list.add_child(bv)
+			for vm in vms:
+				var vx: float = float(vm["x"]); var vy: float = float(vm["y"])
+				var vnm: String = str(vm.get("name", "Carrinho de Lanche"))
+				var vdist: String = GState.world.district_name_at(vx, vy)
+				var short_nm: String = vnm.replace("Carrinho de Lanche (", "").rstrip(")")
+				var bvm := _make_btn("[L]  " + short_nm + " · " + vdist, false, 9, Color("#ff922b"))
+				bvm.custom_minimum_size = Vector2(0, 30)
+				bvm.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				bvm.add_theme_font_size_override("font_size", 11)
+				bvm.pressed.connect(func(): full_map.focus_and_route(vx, vy, vnm))
+				_map_food_list.add_child(bvm)
 	_clear_box(_map_poi_list)
 	var seen: Dictionary = {}
 	for poi in full_map.get_city_pois():
@@ -1021,22 +1109,6 @@ func _populate_map_legend() -> void:
 		var px: float = float(poi["x"]); var py: float = float(poi["y"])
 		b.pressed.connect(func(): full_map.focus_and_route(px, py, nm))
 		_map_poi_list.add_child(b)
-	# Atalho para o Carrinho de Lanche mais próximo
-	var vms: Array = GState.G.get("vending", [])
-	if not vms.is_empty():
-		var pl: Dictionary = GState.G["player"]
-		var f: Dictionary = pl["car"] if pl["car"] != null else pl
-		var best_v: Dictionary = vms[0]; var bd: float = 1e15
-		for vm in vms:
-			var d: float = GMath.dist2(float(f["x"]), float(f["y"]), float(vm["x"]), float(vm["y"]))
-			if d < bd: bd = d; best_v = vm
-		var bv := _make_btn("[L]  Carrinho de Lanche (+próximo)", false, 9, Color("#ff922b"))
-		bv.custom_minimum_size = Vector2(0, 32)
-		bv.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		bv.add_theme_font_size_override("font_size", 12)
-		var vx: float = float(best_v["x"]); var vy: float = float(best_v["y"])
-		bv.pressed.connect(func(): full_map.focus_and_route(vx, vy, str(best_v["name"])))
-		_map_poi_list.add_child(bv)
 
 func toggle_map() -> void:
 	if GState.G["mode"] != "play": return
@@ -1078,6 +1150,7 @@ func toggle_pause() -> void:
 	_pause_info.text = "História %d/%d · %.1f%% · %s" % [P["mainD"], P["mainN"], P["pct"] * 100.0, GMath.fmt_money(GState.G["money"])]
 	_p_job.visible = GState.missions.M != null and GState.missions.M["def"].has("job")
 	_p_sound.text = "Som: " + ("ligado" if GState.audio.AU["on"] else "desligado")
+	_p_truck_sound.text = "Som dos carros de som: " + ("ligado" if bool(GState.audio.AU.get("soundTrucks", true)) else "desligado")
 	_p_gfx.text = GState.renderer.gfx_label(); _aim_labels()
 	_p_cam.text = "Câmera (V): " + GState.renderer.cam_mode_label()
 	_p_new.text = "Novo jogo (apagar progresso)"; _new_confirm = false

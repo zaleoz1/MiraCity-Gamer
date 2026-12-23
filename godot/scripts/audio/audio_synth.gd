@@ -10,7 +10,7 @@ const SR: int = 22050
 const SOM_R: float = 560.0
 const STATIONS: Array = ["Rádio desligado", "Sol FM · tropical", "Neon 89 · synthwave", "Batida Porto · funk"]
 
-var AU: Dictionary = {"on": true, "station": 0, "play": 0, "portable": false, "keepCarRadio": true}
+var AU: Dictionary = {"on": true, "soundTrucks": true, "station": 0, "play": 0, "portable": false, "keepCarRadio": true}
 var live_radio: MiradorLiveRadio = null
 
 var _sfx_cache: Dictionary = {}
@@ -201,6 +201,15 @@ func set_sound(on: bool) -> void:
 		AudioServer.set_bus_mute(m_idx, not on)
 		AudioServer.set_bus_volume_db(m_idx, linear_to_db(0.8) if on else -80.0)
 
+func set_sound_trucks(on: bool) -> void:
+	AU["soundTrucks"] = on
+	if not on:
+		for ti in range(_truck_players.size()):
+			_truck_gains[ti] = 0.0
+			var tp: AudioStreamPlayer = _truck_players[ti]
+			if tp != null:
+				tp.volume_db = -80.0
+
 func station_count() -> int:
 	return (live_radio.stations.size() + 1) if live_radio != null else STATIONS.size()
 
@@ -348,7 +357,7 @@ func audio_update(dt: float) -> void:
 	# Canal 1: Rádio real (somente dentro de veículo OU no carro de som que o jogador acabou de sair e ainda está perto)
 	if (not paused or (radio_open and rc != null)) and on and rc != null:
 		var is_inside: bool = (c != null)
-		var st_wanted: int = int(AU["station"]) if is_inside else (int(rc.get("radioSt", 0)) if bool(rc.get("keepRadio", false)) else 0)
+		var st_wanted: int = int(AU["station"]) if is_inside else (int(rc.get("radioSt", 0)) if (bool(rc.get("keepRadio", false)) and bool(AU.get("soundTrucks", true))) else 0)
 		if st_wanted > 0:
 			var base_v: float = 1.0 if int(rc["spec"].get("som", 0)) > 0 else 0.85
 			if not is_inside and pl != null:
@@ -368,7 +377,7 @@ func audio_update(dt: float) -> void:
 				mv = base_v
 
 	# Canal 2: Carros de som NPC na rua -> música da pasta res://sound_truck/ (simultâneo com a rádio do carro!)
-	if not paused and on:
+	if not paused and on and bool(AU.get("soundTrucks", true)):
 		var best_truck: Variant = null; var bd: float = SOM_R
 		var ref_ent: Variant = c if c != null else pl
 		var px_ref: float = float(ref_ent["x"]) if ref_ent != null else float(G["cam"]["x"])

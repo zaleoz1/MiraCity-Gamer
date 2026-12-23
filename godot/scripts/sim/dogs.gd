@@ -14,13 +14,18 @@ var dogs: Array = []
 var _scene: PackedScene = null
 var _pool: Array = []
 var _t: float = 0.0
+var _centro_flip: bool = false
+
+func _in_centro(x: float, y: float) -> bool:
+	var dist_d: Variant = GState.world.district_at(x, y)
+	return dist_d != null and str(dist_d["id"]) == "centro"
 
 func _ready() -> void:
 	if ResourceLoader.exists(SCENE): _scene = load(SCENE)
 
 func clear() -> void:
 	for d in dogs: _free_node(d)
-	dogs.clear(); _t = 0.0
+	dogs.clear(); _t = 0.0; _centro_flip = false
 
 func _free_node(d: Dictionary) -> void:
 	d["node"].visible = false; _pool.append([d["node"], d["ap"]])
@@ -34,8 +39,15 @@ func _spawn(x: float, y: float, home: Variant) -> void:
 	else:
 		var q: Array = _pool.pop_back(); n = q[0]; ap = q[1]
 	var k: float = GMath.rnd(0.86, 1.1); n.scale = Vector3.ONE * k
+	var is_chaser: bool = false
+	if _in_centro(x, y):
+		_centro_flip = not _centro_flip
+		is_chaser = _centro_flip # exatamente 50% dos cachorros do Centro perseguem motos
+	else:
+		is_chaser = randf() < 0.5
 	var d := {"kind": "dog", "x": x, "y": y, "a": GMath.rnd(-PI, PI), "v": 0.0, "st": "para", "t": GMath.rnd(0.5, 5.0), "tx": x, "ty": y,
-		"home": home, "food": 0.0, "bark": GMath.rnd(4.0, 20.0), "block": 0.0, "k": k, "node": n, "ap": ap, "h": GState.world.surf_h(x, y)}
+		"home": home, "food": 0.0, "bark": GMath.rnd(4.0, 20.0), "block": 0.0, "k": k, "node": n, "ap": ap, "h": GState.world.surf_h(x, y),
+		"chaser": is_chaser, "chase": null}
 	ap.play("agacha"); ap.seek(GMath.rnd(0.0, 5.0), true)
 	dogs.append(d)
 
@@ -90,15 +102,30 @@ func _flee(d: Dictionary, x: float, y: float) -> void:
 func _bark(d: Dictionary) -> void:
 	GState.audio.sfx("latido", d["x"], d["y"], 0.55); d["bark"] = GMath.rnd(9.0, 35.0)
 
+func _find_moto(d: Dictionary) -> Variant:
+	var best: Variant = null
+	var bd: float = 280.0 * 280.0
+	for c in GState.G["cars"]:
+		if c["dead"] or c["driver"] == null: continue
+		if int(c["spec"].get("moto", 0)) <= 0: continue
+		if float(c["speed"]) < 15.0: continue
+		var q: float = GMath.dist2(d["x"], d["y"], float(c["x"]), float(c["y"]))
+		if q < bd:
+			bd = q; best = c
+	return best
+
 func _scare(d: Dictionary) -> void:
 	for b in GState.G["bullets"]:
-		if GMath.dist2(b["x"], b["y"], d["x"], d["y"]) < 170.0 * 170.0: _flee(d, b["x"], b["y"]); return
+		if GMath.dist2(b["x"], b["y"], d["x"], d["y"]) < 170.0 * 170.0: d["chase"] = null; _flee(d, b["x"], b["y"]); return
+	var chases_moto: bool = bool(d.get("chaser", false)) and _in_centro(d["x"], d["y"])
 	for c in GState.G["cars"]:
 		var dx: float = d["x"] - c["x"]; var dy: float = d["y"] - c["y"]; var q: float = dx * dx + dy * dy
 		if q > 130.0 * 130.0 or c["speed"] < 45.0: continue
+		if chases_moto and int(c["spec"].get("moto", 0)) > 0 and q > 48.0 * 48.0: continue
 		var ux: float = c["vx"] / c["speed"]; var uy: float = c["vy"] / c["speed"]; var lat: float = dx * -uy + dy * ux
 		if dx * ux + dy * uy > 0.0 and absf(lat) < 24.0: # vem na direção dele: sai de lado
 			var s: float = 1.0 if lat >= 0.0 else -1.0
+			d["chase"] = null
 			_flee(d, d["x"] + uy * s * 50.0, d["y"] - ux * s * 50.0); return
 
 func update(dt: float) -> void:
@@ -112,8 +139,14 @@ func update(dt: float) -> void:
 func _step(d: Dictionary, dt: float, think: bool, pl: Dictionary) -> void:
 	d["t"] -= dt; d["food"] = maxf(0.0, d["food"] - dt); d["bark"] -= dt
 	var dist_pl: float = GMath.dist(d["x"], d["y"], pl["x"], pl["y"])
-	if d["bark"] <= 0.0 and dist_pl < 260.0: _bark(d)
-	if think and d["st"] != "foge": _scare(d)
+	if d["bark"] <= 0.0 and dist_pl < 260.0 and d["st"] != "moto": _bark(d)
+	if think and d["st"] != "foge":
+		_scare(d)
+		if d["st"] != "foge" and d["st"] != "moto" and bool(d.get("chaser", false)) and _in_centro(d["x"], d["y"]):
+			var moto: Variant = _find_moto(d)
+			if moto != null:
+				d["st"] = "moto"; d["chase"] = moto; d["t"] = GMath.rnd(6.0, 10.0)
+				_bark(d); d["bark"] = GMath.rnd(1.5, 3.0)
 	var want: float = 0.0
 	match d["st"]:
 		"para":
@@ -126,6 +159,21 @@ func _step(d: Dictionary, dt: float, think: bool, pl: Dictionary) -> void:
 			d["tx"] = pl["x"]; d["ty"] = pl["y"]
 			if dist_pl > 20.0: want = RUN if dist_pl > 55.0 else WALK * 1.5
 			if dist_pl <= 20.0 or d["food"] <= 0.0 or dist_pl > 400.0: d["st"] = "para"; d["t"] = 2.0
+		"moto":
+			var mc: Variant = d.get("chase", null)
+			if mc == null or mc["dead"] or mc["driver"] == null or not GState.G["cars"].has(mc):
+				d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.0, 5.0)
+			else:
+				var dm: float = GMath.dist(d["x"], d["y"], float(mc["x"]), float(mc["y"]))
+				if d["t"] <= 0.0 or dm > 420.0 or d["block"] > 0.7 or not _in_centro(d["x"], d["y"]):
+					d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.5, 5.5)
+				else:
+					var ma: float = float(mc["a"])
+					d["tx"] = float(mc["x"]) - cos(ma) * 18.0
+					d["ty"] = float(mc["y"]) - sin(ma) * 18.0
+					want = RUN * 1.15 if dm > 24.0 else WALK * 1.6
+					if d["bark"] <= 0.0:
+						_bark(d); d["bark"] = GMath.rnd(1.5, 3.2)
 		"foge":
 			want = RUN
 			if d["t"] <= 0.0: d["st"] = "para"; d["t"] = GMath.rnd(2.0, 5.0)

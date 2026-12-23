@@ -26,6 +26,7 @@ func save_game() -> void:
 		"stats": G["stats"],
 		"time": G["time"],
 		"sound": bool(GState.audio.AU["on"]),
+		"soundTrucks": bool(GState.audio.AU.get("soundTrucks", true)),
 		"station": int(GState.audio.AU["station"]),
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)

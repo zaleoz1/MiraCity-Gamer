@@ -5,6 +5,10 @@ extends Control
 var _gap: float = 6.0
 var gps_path: Variant = null
 var wp_path: Variant = null
+var gps_info: Variant = null
+var wp_info: Variant = null
+var _hud_dist_name: String = ""
+var _hud_dist_col: Color = Color("#ffe08a")
 var gps_t: float = 0.0
 var _gps_fx: float = 1e9
 var _gps_fy: float = 1e9
@@ -17,16 +21,20 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_font = ThemeDB.fallback_font
 
-func build_route(from: Dictionary, to: Variant) -> Variant:
-	if to == null: return null
-	if GMath.dist(from["x"], from["y"], to["x"], to["y"]) < 60.0: return null
-	var p: Variant = GState.world.route_points(from["x"], from["y"], to["x"], to["y"])
+func build_route_with_info(from: Dictionary, to: Variant) -> Dictionary:
+	if to == null: return {"path": null, "info": null}
+	if GMath.dist(from["x"], from["y"], to["x"], to["y"]) < 60.0: return {"path": null, "info": null}
+	var info: Dictionary = GState.world.route_info(from["x"], from["y"], to["x"], to["y"])
+	var p: Variant = info.get("pts", null)
 	if p != null and not p.is_empty():
 		var out: Array = [{"x": from["x"], "y": from["y"]}]
 		for q in p: out.append({"x": q[0], "y": q[1]})
 		out.append({"x": to["x"], "y": to["y"]})
-		return out
-	return [{"x": from["x"], "y": from["y"]}, {"x": to["x"], "y": to["y"]}]
+		return {"path": out, "info": info}
+	return {"path": [{"x": from["x"], "y": from["y"]}, {"x": to["x"], "y": to["y"]}], "info": info}
+
+func build_route(from: Dictionary, to: Variant) -> Variant:
+	return build_route_with_info(from, to)["path"]
 
 func refresh_routes() -> void:
 	var pl: Variant = GState.G["player"]
@@ -36,8 +44,20 @@ func refresh_routes() -> void:
 	var wp: Variant = GState.G["waypoint"]
 	_gps_fx = float(f["x"]); _gps_fy = float(f["y"])
 	_gps_tg = tg; _gps_wp = wp; _gps_age = 0.0
-	gps_path = build_route(f, tg)
-	wp_path = build_route(f, wp) if wp != null else null
+	var rg: Dictionary = build_route_with_info(f, tg)
+	gps_path = rg["path"]; gps_info = rg["info"]
+	if wp != null:
+		var rw: Dictionary = build_route_with_info(f, wp)
+		wp_path = rw["path"]; wp_info = rw["info"]
+	else:
+		wp_path = null; wp_info = null
+	var d_cur: Variant = GState.world.district_at(float(f["x"]), float(f["y"]))
+	if d_cur != null:
+		_hud_dist_name = str(d_cur["name"])
+		_hud_dist_col = Color(str(d_cur["color"])).lightened(0.2)
+	else:
+		_hud_dist_name = "Zona Rural"
+		_hud_dist_col = Color("#d8e2c3")
 
 func update_gps(dt: float) -> void:
 	_gps_age += dt
@@ -47,6 +67,13 @@ func update_gps(dt: float) -> void:
 	var pl: Variant = GState.G["player"]
 	if pl == null: return
 	var f: Dictionary = pl["car"] if pl["car"] != null else pl
+	var d_cur: Variant = GState.world.district_at(float(f["x"]), float(f["y"]))
+	if d_cur != null:
+		_hud_dist_name = str(d_cur["name"])
+		_hud_dist_col = Color(str(d_cur["color"])).lightened(0.2)
+	else:
+		_hud_dist_name = "Zona Rural"
+		_hud_dist_col = Color("#d8e2c3")
 	var tg: Variant = GState.missions.current_target()
 	var wp: Variant = GState.G["waypoint"]
 	var moved2: float = GMath.dist2(float(f["x"]), float(f["y"]), _gps_fx, _gps_fy)
@@ -121,9 +148,17 @@ func _draw() -> void:
 	draw_rect(Rect2(bx, cur_y + 2.0, bw * stam, 4.0), st_col)
 	cur_y += 12.0
 
-	# Relógio
+	# Relógio + Bairro atual + distância GPS
 	var h: int = int(floor(G["time"] / 60.0)); var mi: int = int(floor(fmod(G["time"], 60.0)))
 	_hud_text("%02d:%02d" % [h, mi], mx, cur_y + 6.0, 13, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	if not _hud_dist_name.is_empty():
+		_hud_text(_hud_dist_name, mx, cur_y + 22.0, 11, _hud_dist_col, HORIZONTAL_ALIGNMENT_CENTER)
+	if G["waypoint"] != null:
+		var f_gps: Dictionary = pl["car"] if pl["car"] != null else pl
+		var d_u: float = float(wp_info["dist"]) if (wp_info != null and wp_info is Dictionary) else GMath.dist(f_gps["x"], f_gps["y"], G["waypoint"]["x"], G["waypoint"]["y"])
+		var d_m: float = d_u / 10.0
+		var d_txt: String = (("GPS · %.1f km" % (d_m / 1000.0)).replace(".", ",")) if d_m >= 1000.0 else ("GPS · %d m" % int(round(d_m)))
+		_hud_text(d_txt, mx, cur_y + 36.0, 10, Color("#d98aff"), HORIZONTAL_ALIGNMENT_CENTER)
 
 	# Dinheiro, estrelas, arma, velocímetro
 	var rx: float = mx - R - 12.0

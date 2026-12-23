@@ -270,6 +270,7 @@ func continue_game(s: Dictionary) -> void:
 	pl["armor"] = float(s.get("armor", 0.0))
 	if s.has("sound") and not bool(s["sound"]):
 		GState.audio.set_sound(false)
+	GState.audio.set_sound_trucks(bool(s.get("soundTrucks", true)))
 	GState.audio.set_station(int(s.get("station", 0)), false)
 	G["radioSet"] = int(GState.audio.AU["station"]) > 0
 	G["mode"] = "play"
@@ -394,6 +395,7 @@ func _update_sim(dt: float) -> void:
 			var wp_lbl: String = str(wp.get("label", ""))
 			G["waypoint"] = null
 			GState.hud.wp_path = null
+			GState.hud.wp_info = null
 			GState.hud.refresh_routes()
 			GState.audio.sfx("beep", f_wp["x"], f_wp["y"], 0.7)
 			GState.ui.toast("Você chegou" + (": " + wp_lbl if not wp_lbl.is_empty() else " ao destino!"), 2.4)
@@ -405,10 +407,11 @@ func _update_sim(dt: float) -> void:
 		_last_dist_t = 0.7
 		var pl: Dictionary = G["player"]
 		var f: Dictionary = pl["car"] if pl["car"] != null else pl
-		var st: Variant = GState.world.street_at(f["x"], f["y"])
-		if st != null and str(st) != str(G["lastDist"]):
-			G["lastDist"] = str(st)
-			GState.ui.show_zone(str(st))
+		var loc: Dictionary = GState.world.location_at(f["x"], f["y"])
+		var lbl: String = str(loc["label"])
+		if not lbl.is_empty() and lbl != str(G["lastDist"]):
+			G["lastDist"] = lbl
+			GState.ui.show_zone(lbl)
 
 	G["hurt"] = maxf(0.0, float(G["hurt"]) - dt * 0.9)
 	if float(G["fade"]) > 0.0: G["fade"] = maxf(0.0, float(G["fade"]) - dt * 1.1)

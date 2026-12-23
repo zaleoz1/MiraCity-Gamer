@@ -24,6 +24,83 @@ const HOUSE_WALL: Array = ["#f2efe6", "#ffe9c8", "#cfe8f7", "#f7d6dc", "#d9f0d0"
 const HOUSE_ROOF: Array = ["#b5533c", "#c46a4a", "#9c4f3a", "#a8553b", "#8f4a35", "#c97b4a"]
 const SHOP_WALL: Array = ["#ff6f61", "#4fc3f7", "#ffd54f", "#81c784", "#ba68c8", "#ffb74d", "#f06292", "#4db6ac", "#fff3e0"]
 
+# Bairros oficiais de Mirador (MA) — polígonos calibrados no sistema de coordenadas do mundo
+const DISTRICTS: Array = [
+	{
+		"id": "vila_cabral", "name": "Vila Cabral", "color": "#ff595e",
+		"cx": 41000.0, "cy": 6920.0,
+		"poly": [
+			[35740.0, 6880.0], [38100.0, 2100.0], [40470.0, 1050.0], [43050.0, 1050.0],
+			[44000.0, 2040.0], [44441.0, 4650.0], [44441.0, 9160.0], [44320.0, 12200.0],
+			[43950.0, 12350.0], [38020.0, 12300.0], [36750.0, 11700.0], [35740.0, 9550.0],
+		],
+	},
+	{
+		"id": "muricoca", "name": "Muriçoca", "color": "#51cf66",
+		"cx": 32110.0, "cy": 5710.0,
+		"poly": [
+			[28200.0, 3510.0], [29050.0, 610.0], [29930.0, 0.0], [34550.0, 0.0],
+			[35200.0, 610.0], [35760.0, 3630.0], [35760.0, 8200.0], [35760.0, 11200.0],
+			[33690.0, 11580.0], [31980.0, 11520.0], [29200.0, 10900.0], [28320.0, 7840.0],
+		],
+	},
+	{
+		"id": "bairro_estrela", "name": "Bairro Estrela", "color": "#d0d7de",
+		"cx": 24040.0, "cy": 11240.0,
+		"poly": [
+			[18800.0, 10410.0], [19850.0, 9210.0], [22750.0, 8980.0], [25200.0, 9210.0],
+			[26740.0, 9670.0], [27450.0, 10240.0], [28220.0, 12630.0], [28150.0, 13650.0],
+			[24400.0, 13720.0], [22700.0, 13720.0], [20650.0, 13200.0], [18800.0, 11380.0],
+		],
+	},
+	{
+		"id": "bairro_novo", "name": "Bairro Novo", "color": "#f783ac",
+		"cx": 23230.0, "cy": 14520.0,
+		"poly": [
+			[20450.0, 14110.0], [20650.0, 13200.0], [22700.0, 13720.0], [24400.0, 13720.0],
+			[26100.0, 13950.0], [26060.0, 14850.0], [25350.0, 15550.0], [23900.0, 15980.0],
+			[22520.0, 15980.0], [21450.0, 15550.0], [20450.0, 14900.0],
+		],
+	},
+	{
+		"id": "vao_do_peba", "name": "Vão do Peba", "color": "#ffd43b",
+		"cx": 21000.0, "cy": 15670.0,
+		"poly": [
+			[15860.0, 16960.0], [16600.0, 16160.0], [18540.0, 14850.0], [22520.0, 15980.0],
+			[25150.0, 15980.0], [25580.0, 16220.0], [25400.0, 17800.0], [24520.0, 20660.0],
+			[24350.0, 21520.0], [22750.0, 22320.0], [18650.0, 22090.0], [17450.0, 21350.0],
+			[16140.0, 18610.0],
+		],
+	},
+	{
+		"id": "alto_do_bode", "name": "Alto do Bode", "color": "#f8f9fa",
+		"cx": 29570.0, "cy": 21910.0,
+		"poly": [
+			[27310.0, 21860.0], [28220.0, 19640.0], [29190.0, 17530.0], [30160.0, 17470.0],
+			[31660.0, 17850.0], [31660.0, 20830.0], [31660.0, 23250.0], [31280.0, 24650.0],
+			[30780.0, 26150.0], [29020.0, 26220.0], [27540.0, 25390.0], [26970.0, 23400.0],
+		],
+	},
+	{
+		"id": "bone", "name": "Boné", "color": "#4dabf7",
+		"cx": 34200.0, "cy": 22270.0,
+		"poly": [
+			[31660.0, 20830.0], [31660.0, 17350.0], [32200.0, 17300.0], [34490.0, 17470.0],
+			[35630.0, 19920.0], [36080.0, 21230.0], [36850.0, 23680.0], [37050.0, 26250.0],
+			[36200.0, 26520.0], [34150.0, 26080.0], [31870.0, 24820.0], [31560.0, 23500.0],
+		],
+	},
+	{
+		"id": "centro", "name": "Centro", "color": "#ffb02e",
+		"cx": 30550.0, "cy": 14950.0,
+		"poly": [
+			[27450.0, 10240.0], [29200.0, 10900.0], [31980.0, 11520.0], [33690.0, 11580.0],
+			[36750.0, 11700.0], [36600.0, 15200.0], [35200.0, 17470.0], [32200.0, 17850.0],
+			[29100.0, 17850.0], [25400.0, 17300.0], [24400.0, 15980.0], [24400.0, 13720.0],
+		],
+	},
+]
+
 var RG: Dictionary = {
 	"nodes": [],
 	"edges": [],
@@ -274,6 +351,26 @@ func _heap_pop(hn: Array, hd: Array) -> int:
 		hn[i] = last_n; hd[i] = last_d
 	return top
 
+func gps_edge_cost(e: Dictionary) -> float:
+	var base: float = float(e["len"])
+	var s: int = int(e["s"])
+	var c: int = int(e["c"])
+	if s == 2:
+		return base * 1.38 # evita atalhos de barro quando há via pavimentada equivalente
+	if s == 0 and c <= 2:
+		return base * 0.90 # prioriza avenidas e rodovias principais asfaltadas
+	if s == 0:
+		return base * 0.96
+	return base
+
+func gps_edge_speed(e: Dictionary) -> float:
+	var s: int = int(e["s"])
+	var c: int = int(e["c"])
+	if s == 2: return 95.0
+	if s == 0 and c <= 1: return 220.0
+	if s == 0 and c <= 2: return 190.0
+	return 145.0
+
 func dijkstra(s: int, g: int) -> Variant:
 	var nodes: Array = RG["nodes"]
 	var edges: Array = RG["edges"]
@@ -308,7 +405,7 @@ func dijkstra(s: int, g: int) -> Variant:
 			var e: Dictionary = edges[ei]
 			var v: int = e["b"] if e["a"] == u else e["a"]
 			if done[v] != 0: continue
-			var nd: float = du + float(e["len"])
+			var nd: float = du + gps_edge_cost(e)
 			if nd < D[v]:
 				D[v] = nd
 				P[v] = u
@@ -344,18 +441,25 @@ func edge_slice(e: Dictionary, s0: float, s1: float) -> Array:
 	out.append([b["x"], b["y"]])
 	return out
 
-func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
+func route_info(x0: float, y0: float, x1: float, y1: float) -> Dictionary:
 	var main_filter: Callable = func(e): return e["main"]
 	var A: Variant = nearest_road(x0, y0, 2000.0, main_filter)
 	var B: Variant = nearest_road(x1, y1, 2000.0, main_filter)
+	var dest_loc: Dictionary = location_at(x1, y1)
 	if A == null or B == null:
-		return route_points_n(x0, y0, x1, y1)
+		var fb: Variant = route_points_n(x0, y0, x1, y1)
+		var fd: float = _pts_len(fb) if fb != null else GMath.dist(x0, y0, x1, y1)
+		return {"pts": fb, "dist": fd, "eta_s": fd / 150.0, "streets": [], "dest_street": dest_loc["street"], "dest_district": dest_loc["district"]}
 	var edges: Array = RG["edges"]
 	var nodes: Array = RG["nodes"]
 	var ea: Dictionary = edges[A["e"]]
 	var eb: Dictionary = edges[B["e"]]
 	if A["e"] == B["e"]:
-		return edge_slice(ea, A["s"], B["s"])
+		var seg_pts: Array = edge_slice(ea, A["s"], B["s"])
+		var seg_d: float = absf(float(B["s"]) - float(A["s"]))
+		var sts: Array = []
+		if not str(ea["name"]).is_empty(): sts.append(str(ea["name"]))
+		return {"pts": seg_pts, "dist": seg_d, "eta_s": seg_d / gps_edge_speed(ea), "streets": sts, "dest_street": dest_loc["street"], "dest_district": dest_loc["district"]}
 
 	var N: int = nodes.size()
 	var D: PackedFloat64Array = PackedFloat64Array()
@@ -370,8 +474,10 @@ func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
 	var done: PackedByteArray = PackedByteArray()
 	done.resize(N)
 	done.fill(0)
-	D[ea["a"]] = minf(D[ea["a"]], A["s"])
-	D[ea["b"]] = minf(D[ea["b"]], ea["len"] - A["s"])
+	var ka: float = gps_edge_cost(ea) / maxf(1.0, float(ea["len"]))
+	var kb: float = gps_edge_cost(eb) / maxf(1.0, float(eb["len"]))
+	D[ea["a"]] = minf(D[ea["a"]], float(A["s"]) * ka)
+	D[ea["b"]] = minf(D[ea["b"]], (float(ea["len"]) - float(A["s"])) * ka)
 	var hn: Array = []
 	var hd: Array = []
 	_heap_push(hn, hd, ea["a"], D[ea["a"]])
@@ -394,16 +500,18 @@ func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
 			var e: Dictionary = edges[ei]
 			var v: int = e["b"] if e["a"] == u else e["a"]
 			if done[v] != 0: continue
-			var nd: float = du + float(e["len"])
+			var nd: float = du + gps_edge_cost(e)
 			if nd < D[v]:
 				D[v] = nd
 				P[v] = u
 				PE[v] = ei
 				_heap_push(hn, hd, v, nd)
-	var ca: float = D[ga] + B["s"]
-	var cb: float = D[gb] + (eb["len"] - B["s"])
+	var ca: float = D[ga] + float(B["s"]) * kb
+	var cb: float = D[gb] + (float(eb["len"]) - float(B["s"])) * kb
 	if is_inf(ca) and is_inf(cb):
-		return route_points_n(x0, y0, x1, y1)
+		var fb2: Variant = route_points_n(x0, y0, x1, y1)
+		var fd2: float = _pts_len(fb2) if fb2 != null else GMath.dist(x0, y0, x1, y1)
+		return {"pts": fb2, "dist": fd2, "eta_s": fd2 / 150.0, "streets": [], "dest_street": dest_loc["street"], "dest_district": dest_loc["district"]}
 	var g: int = ga if ca <= cb else gb
 	var rnodes: Array = [g]
 	var reds: Array = []
@@ -415,7 +523,15 @@ func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
 	rnodes.reverse()
 	reds.reverse()
 	var s0_node: int = rnodes[0]
-	var pts: Array = edge_slice(ea, A["s"], 0.0 if s0_node == ea["a"] else ea["len"])
+	var a_end: float = 0.0 if s0_node == ea["a"] else float(ea["len"])
+	var pts: Array = edge_slice(ea, A["s"], a_end)
+	var total_dist: float = absf(a_end - float(A["s"]))
+	var total_eta: float = total_dist / gps_edge_speed(ea)
+	var streets: Array = []
+	var push_st: Callable = func(nm: String):
+		if not nm.is_empty() and (streets.is_empty() or streets[streets.size() - 1] != nm):
+			streets.append(nm)
+	push_st.call(str(ea["name"]))
 	for i in range(reds.size()):
 		var e: Dictionary = edges[reds[i]]
 		var fw: bool = e["a"] == rnodes[i]
@@ -424,10 +540,34 @@ func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
 			Q.reverse()
 		for k in range(1, Q.size()):
 			pts.append(Q[k])
-	var end_pts: Array = edge_slice(eb, 0.0 if g == eb["a"] else eb["len"], B["s"])
+		total_dist += float(e["len"])
+		total_eta += float(e["len"]) / gps_edge_speed(e)
+		push_st.call(str(e["name"]))
+	var b_start: float = 0.0 if g == eb["a"] else float(eb["len"])
+	var end_pts: Array = edge_slice(eb, b_start, B["s"])
 	for k in range(1, end_pts.size()):
 		pts.append(end_pts[k])
-	return pts
+	var end_len: float = absf(float(B["s"]) - b_start)
+	total_dist += end_len
+	total_eta += end_len / gps_edge_speed(eb)
+	push_st.call(str(eb["name"]))
+	return {
+		"pts": pts,
+		"dist": total_dist,
+		"eta_s": total_eta,
+		"streets": streets,
+		"dest_street": dest_loc["street"],
+		"dest_district": dest_loc["district"],
+	}
+
+func _pts_len(pts: Array) -> float:
+	var L: float = 0.0
+	for i in range(1, pts.size()):
+		L += GMath.dist(float(pts[i - 1][0]), float(pts[i - 1][1]), float(pts[i][0]), float(pts[i][1]))
+	return L
+
+func route_points(x0: float, y0: float, x1: float, y1: float) -> Variant:
+	return route_info(x0, y0, x1, y1)["pts"]
 
 func route_points_n(x0: float, y0: float, x1: float, y1: float) -> Variant:
 	var s: int = nearest_node(x0, y0)
@@ -531,9 +671,44 @@ func urban_at(x: float, y: float) -> float:
 			s += urban_grid[Y * gw + X]
 	return s
 
+func district_at(x: float, y: float) -> Variant:
+	for d in DISTRICTS:
+		if GMath.in_poly(x, y, d["poly"]):
+			return d
+	return null
+
+func district_name_at(x: float, y: float) -> String:
+	var d: Variant = district_at(x, y)
+	return str(d["name"]) if d != null else "Zona Rural"
+
 func street_at(x: float, y: float) -> Variant:
-	var r: Variant = nearest_road(x, y, 140.0, func(e): return not str(e["name"]).is_empty())
-	return RG["edges"][r["e"]]["name"] if r != null else null
+	var r: Variant = nearest_road(x, y, 165.0)
+	if r == null:
+		return null
+	var e: Dictionary = RG["edges"][r["e"]]
+	if float(r["d"]) > float(e["hw"]) + 100.0:
+		return null
+	var nm: String = str(e["name"])
+	if not nm.is_empty():
+		return nm
+	var rn: Variant = nearest_road(x, y, 140.0, func(ed): return not str(ed["name"]).is_empty())
+	return RG["edges"][rn["e"]]["name"] if rn != null else null
+
+func location_at(x: float, y: float) -> Dictionary:
+	var st_v: Variant = street_at(x, y)
+	var st: String = str(st_v) if st_v != null else ""
+	var d: Variant = district_at(x, y)
+	var dist_name: String = str(d["name"]) if d != null else "Zona Rural"
+	var dist_id: String = str(d["id"]) if d != null else "rural"
+	var lbl: String = (st + " · " + dist_name) if not st.is_empty() else dist_name
+	var short_lbl: String = st if not st.is_empty() else dist_name
+	return {
+		"street": st,
+		"district": dist_name,
+		"district_id": dist_id,
+		"label": lbl,
+		"short_label": short_lbl,
+	}
 
 # ---------- prédios ----------
 func add_building(P: Array, h: float, kind: String, roof: String, wall: String, o: Dictionary = {}) -> Dictionary:

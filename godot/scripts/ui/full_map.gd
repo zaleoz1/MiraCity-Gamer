@@ -3,7 +3,7 @@ extends Control
 ## Mapa completo interativo de Mirador com renderização vetorial nítida em qualquer zoom,
 ## pontos de interesse nomeados (praças, hospital, delegacia, etc.), tooltip e rotas GPS.
 
-var MV: Dictionary = {"cx": 0.0, "cy": 0.0, "s": 0.0, "hover": null, "hover_poi": null, "hover_pos": Vector2.ZERO}
+var MV: Dictionary = {"cx": 0.0, "cy": 0.0, "s": 0.0, "hover": null, "hover_poi": null, "hover_dist": null, "hover_pos": Vector2.ZERO}
 var _dragging: bool = false
 var _down_pos := Vector2.ZERO
 var _last_pos := Vector2.ZERO
@@ -136,11 +136,30 @@ func focus_player() -> void:
 	MV["s"] = minf(maxf(140.0, size.x), maxf(140.0, size.y)) / 5600.0
 	map_clamp(); queue_redraw(); update_chrome()
 
+func fmt_eta(secs: float) -> String:
+	var s_i: int = maxi(5, int(round(secs)))
+	if s_i < 60: return "~%ds" % s_i
+	var mins: int = s_i / 60
+	var rem: int = s_i % 60
+	return ("~%dmin %02ds" % [mins, rem]) if rem >= 10 else ("~%d min" % mins)
+
 func focus_city() -> void:
 	var wrld: Variant = GState.world
 	MV["cx"] = wrld.WW * 0.5; MV["cy"] = wrld.WH * 0.5
 	MV["s"] = map_s_min()
 	map_clamp(); queue_redraw(); update_chrome()
+
+func focus_district(d: Dictionary) -> void:
+	MV["cx"] = float(d["cx"]); MV["cy"] = float(d["cy"])
+	MV["s"] = minf(maxf(140.0, size.x), maxf(140.0, size.y)) / 9600.0
+	map_clamp(); queue_redraw(); update_chrome()
+	GState.audio.sfx("click", 0.0, 0.0, 0.6)
+
+func route_to_district(d: Dictionary) -> void:
+	var sn: Dictionary = _map_snap(float(d["cx"]), float(d["cy"]))
+	var loc: Dictionary = GState.world.location_at(sn["x"], sn["y"])
+	var lbl: String = str(d["name"]) if str(loc["street"]).is_empty() else (str(loc["street"]) + " · " + str(d["name"]))
+	focus_and_route(sn["x"], sn["y"], lbl)
 
 func focus_and_route(wx: float, wy: float, label: String) -> void:
 	var G: Dictionary = GState.G
@@ -183,9 +202,26 @@ func _hit_screen(sx: float, sy: float, x: float, y: float, r: float) -> bool:
 	var pt: Vector2 = map_p(x, y)
 	return pt.distance_to(Vector2(sx, sy)) < r
 
+func _poi_screen_pos(poi: Dictionary, all_pois: Array) -> Vector2:
+	var pt: Vector2 = map_p(float(poi["x"]), float(poi["y"]))
+	if str(poi.get("key", "")) != "vending":
+		return pt
+	for other in all_pois:
+		if str(other.get("key", "")) == "vending": continue
+		var opt: Vector2 = map_p(float(other["x"]), float(other["y"]))
+		if pt.distance_to(opt) < 16.0:
+			return opt + Vector2(11.0, -10.0)
+	return pt
+
 func _poi_under(sx: float, sy: float) -> Variant:
-	for poi in get_city_pois():
-		if _hit_screen(sx, sy, poi["x"], poi["y"], 16.0):
+	var pois: Array = get_city_pois()
+	var mp := Vector2(sx, sy)
+	# Verifica primeiro as máquinas/carrinhos de lanche (que ficam no canto superior direito quando próximos a outro ícone)
+	for i in range(pois.size() - 1, -1, -1):
+		var poi: Dictionary = pois[i]
+		var pt: Vector2 = _poi_screen_pos(poi, pois)
+		var hit_r: float = 12.0 if str(poi["key"]) == "vending" else 16.0
+		if pt.distance_to(mp) < hit_r:
 			return poi
 	for m in GState.missions.active_markers():
 		if m == GState.G["waypoint"]: continue
@@ -198,29 +234,34 @@ func update_chrome() -> void:
 	if pl == null: return
 	var f: Dictionary = pl["car"] if pl["car"] != null else pl
 	var hud: Variant = GState.hud
+	var wrld: Variant = GState.world
 	var txt: String = "Arraste para mover · roda para zoom · clique para marcar rota GPS"
 	if MV["hover_poi"] != null:
 		var hp: Dictionary = MV["hover_poi"]
-		txt = str(hp["name"]) + " · " + fmt_dist(GMath.dist(f["x"], f["y"], float(hp["x"]), float(hp["y"]))) + " · clique para ir"
+		var hp_dist: String = wrld.district_name_at(float(hp["x"]), float(hp["y"]))
+		txt = str(hp["name"]) + " (" + hp_dist + ") · " + fmt_dist(GMath.dist(f["x"], f["y"], float(hp["x"]), float(hp["y"]))) + " · clique para ir"
 	elif G["waypoint"] != null:
 		var wp: Dictionary = G["waypoint"]
 		var lbl: String = str(wp.get("label", ""))
 		if lbl.is_empty():
-			var st: Variant = GState.world.street_at(wp["x"], wp["y"])
-			lbl = str(st) if st != null else "Destino"
+			var loc: Dictionary = wrld.location_at(wp["x"], wp["y"])
+			lbl = str(loc["label"])
 		var rt: Variant = hud.wp_path if hud.wp_path != null else hud.gps_path
 		var L: float = _path_len(rt) if rt != null else GMath.dist(f["x"], f["y"], wp["x"], wp["y"])
-		txt = "GPS: " + lbl + " · " + fmt_dist(L) + " · " + fmt_coord(wp["x"], wp["y"])
+		var eta_txt: String = ""
+		if hud.wp_info != null and hud.wp_info is Dictionary and float(hud.wp_info.get("eta_s", 0.0)) > 0.0:
+			eta_txt = " · " + fmt_eta(float(hud.wp_info["eta_s"]))
+		txt = "GPS: " + lbl + " · " + fmt_dist(L) + eta_txt + " · " + fmt_coord(wp["x"], wp["y"])
 	elif MV["hover"] != null:
 		var hv: Dictionary = MV["hover"]
-		var st: Variant = GState.world.street_at(hv["x"], hv["y"])
-		var st_s: String = str(st) if st != null else "Mirador"
-		txt = st_s + " · " + fmt_dist(GMath.dist(f["x"], f["y"], hv["x"], hv["y"])) + " · " + fmt_coord(hv["x"], hv["y"])
+		var loc: Dictionary = wrld.location_at(hv["x"], hv["y"])
+		txt = str(loc["label"]) + " · " + fmt_dist(GMath.dist(f["x"], f["y"], hv["x"], hv["y"])) + " · " + fmt_coord(hv["x"], hv["y"])
 	info_changed.emit(txt, G["waypoint"] != null)
 
 func clear_route() -> void:
 	GState.G["waypoint"] = null
 	GState.hud.wp_path = null
+	GState.hud.wp_info = null
 	GState.hud.refresh_routes()
 	GState.ui.toast("Rota removida", 1.4)
 	update_chrome(); queue_redraw()
@@ -231,18 +272,19 @@ func place_pin(sx: float, sy: float) -> void:
 		clear_route(); GState.audio.sfx("click", 0.0, 0.0, 1.0); return
 	var hit: Variant = _poi_under(sx, sy)
 	if hit != null:
-		focus_and_route(float(hit["x"]), float(hit["y"]), str(hit["name"]))
+		var hp_d: String = GState.world.district_name_at(float(hit["x"]), float(hit["y"]))
+		focus_and_route(float(hit["x"]), float(hit["y"]), str(hit["name"]) + " · " + hp_d)
 		return
 	var w: Dictionary = map_w(sx, sy)
 	var sn: Dictionary = _map_snap(w["x"], w["y"])
-	var st: Variant = GState.world.street_at(sn["x"], sn["y"])
-	var st_s: String = str(st) if st != null else "Destino"
+	var loc: Dictionary = GState.world.location_at(sn["x"], sn["y"])
+	var st_s: String = str(loc["label"])
 	G["waypoint"] = {"x": sn["x"], "y": sn["y"], "r": 34.0, "color": "#c77dff", "label": st_s}
 	GState.hud.refresh_routes()
 	var pl: Dictionary = G["player"]; var f: Dictionary = pl["car"] if pl["car"] != null else pl
 	var rt: Variant = GState.hud.wp_path if GState.hud.wp_path != null else GState.hud.gps_path
 	var L: float = _path_len(rt) if rt != null else GMath.dist(f["x"], f["y"], sn["x"], sn["y"])
-	GState.ui.toast("Rota GPS → " + st_s + " (" + fmt_dist(L) + ")", 1.8)
+	GState.ui.toast("Rota GPS → " + st_s + " (" + fmt_dist(L) + ")", 2.0)
 	update_chrome(); queue_redraw(); GState.audio.sfx("click", 0.0, 0.0, 1.0)
 
 func handle_key(event: InputEventKey) -> bool:
@@ -293,8 +335,11 @@ func _gui_input(event: InputEvent) -> void:
 		MV["hover"] = map_w(mm.position.x, mm.position.y)
 		MV["hover_pos"] = mm.position
 		var prev_poi: Variant = MV["hover_poi"]
+		var prev_dist: Variant = MV["hover_dist"]
 		MV["hover_poi"] = _poi_under(mm.position.x, mm.position.y)
-		if _dragging or prev_poi != MV["hover_poi"]:
+		var hd: Variant = GState.world.district_at(float(MV["hover"]["x"]), float(MV["hover"]["y"]))
+		MV["hover_dist"] = hd["id"] if hd != null else null
+		if _dragging or prev_poi != MV["hover_poi"] or prev_dist != MV["hover_dist"]:
 			queue_redraw()
 		update_chrome()
 	elif event is InputEventScreenTouch:
@@ -340,7 +385,7 @@ func _txt(t: String, x: float, y: float, fsize: int, col: Color, align: int = HO
 	elif align == HORIZONTAL_ALIGNMENT_RIGHT: px = x - sz.x
 	var py: float = y + sz.y * 0.32
 	if outline:
-		draw_string_outline(_font, Vector2(px, py), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, maxi(3, fsize / 4), Color(0, 0, 0, 0.88))
+		draw_string_outline(_font, Vector2(px, py), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, maxi(3, fsize / 4), Color(0, 0, 0, 0.88 * col.a))
 	draw_string(_font, Vector2(px, py), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
 
 func _draw_pill_label(t: String, x: float, y: float, fsize: int, col: Color) -> void:
@@ -369,14 +414,20 @@ func _draw() -> void:
 	var x0: float = float(MV["cx"]) - vw * 0.5; var y0: float = float(MV["cy"]) - vh * 0.5
 	var x1: float = x0 + vw; var y1: float = y0 + vh
 
-	# Textura base HD (MAPK=22 com MSAA 4x + mipmaps) para vista panorâmica
+	# Textura base HD (MAPK=22 com MSAA 4x + mipmaps) para vista panorâmica — recortada aos limites do mundo
 	var map_tex: Texture2D = GState.ground_draw.map_tex
 	if map_tex != null and vw > 11000.0:
 		var mapk: float = float(MiradorGroundDraw.MAPK)
-		var src := Rect2(x0 / mapk, y0 / mapk, vw / mapk, vh / mapk)
-		draw_texture_rect_region(map_tex, Rect2(0, 0, w, h), src)
+		var cx0: float = maxf(0.0, x0); var cy0: float = maxf(0.0, y0)
+		var cx1: float = minf(wrld.WW, x1); var cy1: float = minf(wrld.WH, y1)
+		if cx1 > cx0 and cy1 > cy0:
+			var src := Rect2(cx0 / mapk, cy0 / mapk, (cx1 - cx0) / mapk, (cy1 - cy0) / mapk)
+			var dst_p0: Vector2 = map_p(cx0, cy0)
+			var dst_p1: Vector2 = map_p(cx1, cy1)
+			draw_texture_rect_region(map_tex, Rect2(dst_p0, dst_p1 - dst_p0), src)
 
 	# Renderização VETORIAL NÍTIDA sempre ativa quando aproximado (zero pixelação!)
+	var near_e: Array = []
 	if vw <= 14000.0:
 		# Praças / parques vetoriais
 		for pk in _park_polys:
@@ -404,7 +455,7 @@ func _draw() -> void:
 		# Ruas vetoriais (terra primeiro, depois asfalto com borda escura)
 		var r: float = sqrt(vw * vw + vh * vh) * 0.62
 		var edges: Array = wrld.RG["edges"]
-		var near_e: Array = wrld.edges_near(float(MV["cx"]), float(MV["cy"]), r)
+		near_e = wrld.edges_near(float(MV["cx"]), float(MV["cy"]), r)
 		for ei in near_e:
 			var e: Dictionary = edges[ei]
 			if e["s"] != 2: continue
@@ -447,11 +498,11 @@ func _draw() -> void:
 						var ol := poly.duplicate(); ol.append(poly[0])
 						draw_polyline(ol, Color(0, 0, 0, 0.35), 1.0, true)
 
-	# Rótulo da cidade e Rio Itapecuru
-	var C: Dictionary = wrld.RG["center"]
-	if s < map_s_min() * 2.0:
-		var cp: Vector2 = map_p(C["x"], C["y"])
-		_txt("MIRADOR · MA", cp.x, cp.y - 34.0, maxi(14, int(w / 32.0)), Color("#fff3c4"))
+		# Nomes das ruas diretamente sobre as vias quando aproximado (sem sobreposição)
+		if vw < 10500.0 and not near_e.is_empty():
+			_draw_street_labels(wrld, near_e, vw, w, h)
+
+	# Rótulo do Rio Itapecuru
 	for riv in GData.OSMD["water"]:
 		if int(riv["k"]) == 0:
 			var m_idx: int = (riv["pts"].size() / 4) * 2
@@ -459,6 +510,28 @@ func _draw() -> void:
 			if rp.x > 20.0 and rp.x < w - 20.0 and rp.y > 20.0 and rp.y < h - 20.0:
 				_txt("Rio Itapecuru", rp.x, rp.y - 12.0, 12, Color("#d7f0ff"))
 			break
+
+	# Rótulos responsivos dos 8 bairros (sem contorno de área):
+	# - Pouco zoom (vista ampla): compacto e bem vivo
+	# - Aproximando: cresce para abranger a área do bairro e fica cada vez mais transparente
+	# - Zoom próximo (vw <= 4200): 100% transparente
+	var zoom_t: float = clampf((vw - 4200.0) / (24000.0 - 4200.0), 0.0, 1.0)
+	var dist_alpha: float = zoom_t * zoom_t * (3.0 - 2.0 * zoom_t)
+	if dist_alpha > 0.005:
+		var dist_fsize: int = clampi(int(round(12.0 + pow(1.0 - zoom_t, 1.1) * 40.0)), 12, 52)
+		for d in MiradorWorld.DISTRICTS:
+			var dp: Vector2 = map_p(float(d["cx"]), float(d["cy"]))
+			if dp.x < -220.0 or dp.y < -80.0 or dp.x > w + 220.0 or dp.y > h + 80.0: continue
+			var dcol := Color(str(d["color"]))
+			var is_hov_d: bool = MV["hover_dist"] != null and str(MV["hover_dist"]) == str(d["id"])
+			var lbl_txt: String = str(d["name"]).to_upper()
+			var fsz: int = dist_fsize + (2 if is_hov_d else 0)
+			var txt_col: Color = dcol.lightened(0.32) if is_hov_d else dcol.lightened(0.18)
+			txt_col.a = minf(1.0, dist_alpha * (1.15 if is_hov_d else 1.0))
+			_txt(lbl_txt, dp.x, dp.y, fsz, txt_col)
+
+	# Selo discreto da cidade no topo esquerdo (não obstrui o Centro)
+	_draw_pill_label("MIRADOR · MA", 74.0, 22.0, 12, Color("#ffb02e"))
 
 	# Zonas de território (liberadas após a3_01)
 	if G["done"].has("a3_01") and not G["turf"].is_empty():
@@ -486,25 +559,26 @@ func _draw() -> void:
 		draw_polyline(rpoly, Color(0.18, 0.02, 0.30, 0.7), maxf(6.5, 8.0 * s * 36.0), true)
 		draw_polyline(rpoly, Color("#d98aff"), maxf(3.8, 4.8 * s * 36.0), true)
 
-	# Pontos de Interesse nomeados (Hospital, Delegacia, Praças, Casa, Arsenal, etc.)
+	# Pontos de Interesse nomeados (Hospital, Delegacia, Praças, Casa, Arsenal, Máquinas de Lanche, etc.)
 	var show_minor_lbl: bool = vw < 6500.0
 	var show_major_lbl: bool = vw < 18000.0
-	for poi in get_city_pois():
-		var pt: Vector2 = map_p(poi["x"], poi["y"])
+	var show_vending_lbl: bool = vw < 4500.0
+	var all_pois: Array = get_city_pois()
+	for poi in all_pois:
+		var pt: Vector2 = _poi_screen_pos(poi, all_pois)
 		if pt.x < -40.0 or pt.y < -40.0 or pt.x > w + 40.0 or pt.y > h + 40.0: continue
 		var is_major: bool = bool(poi["major"])
 		var is_vending: bool = str(poi["key"]) == "vending"
-		if is_vending and vw > 11000.0: continue
 		var col := Color(str(poi["color"]))
-		var rad: float = 10.5 if is_major else (7.5 if is_vending else 8.5)
+		var rad: float = 10.5 if is_major else (7.0 if is_vending else 8.5)
 		var is_hov: bool = MV["hover_poi"] != null and MV["hover_poi"].get("name", "") == poi["name"] and GMath.dist2(float(MV["hover_poi"]["x"]), float(MV["hover_poi"]["y"]), float(poi["x"]), float(poi["y"])) < 1.0
 		if is_hov:
 			rad += 2.5
 			draw_circle(pt, rad + 4.0, Color(col.r, col.g, col.b, 0.35))
-		draw_circle(pt, rad, Color("#12101e"))
-		draw_arc(pt, rad, 0.0, TAU, 20, col, 2.2, true)
-		_txt(str(poi["letter"]), pt.x, pt.y + 0.5, 11 if is_major else 9, col, HORIZONTAL_ALIGNMENT_CENTER, false)
-		if (is_major and show_major_lbl) or (not is_major and not is_vending and show_minor_lbl):
+		draw_circle(pt, rad, Color("#1a1006") if is_vending else Color("#12101e"))
+		draw_arc(pt, rad, 0.0, TAU, 20, col, 2.0 if is_vending else 2.2, true)
+		_txt(str(poi["letter"]), pt.x, pt.y + 0.5, 11 if is_major else (8 if is_vending else 9), col, HORIZONTAL_ALIGNMENT_CENTER, false)
+		if (is_major and show_major_lbl) or (not is_major and not is_vending and show_minor_lbl) or (is_vending and show_vending_lbl):
 			_draw_pill_label(str(poi["name"]), pt.x, pt.y + rad + 11.0, 10, col)
 
 	# Marcadores de missão ativos
@@ -562,3 +636,47 @@ func _draw() -> void:
 
 	draw_circle(Vector2(w - 28.0, 28.0), 14.0, Color(0, 0, 0, 0.58))
 	_txt("N", w - 28.0, 28.0, 13, Color.WHITE)
+
+func _draw_street_labels(wrld: Variant, near_e: Array, vw: float, w: float, h: float) -> void:
+	if _font == null: return
+	var edges: Array = wrld.RG["edges"]
+	var max_cls: int = 2 if vw >= 5200.0 else 5
+	var fsize: int = 10 if vw >= 3500.0 else 11
+	# Escolhe o maior trecho visível por nome de rua
+	var best_by_name: Dictionary = {}
+	for ei in near_e:
+		var e: Dictionary = edges[ei]
+		if int(e["c"]) > max_cls: continue
+		var nm: String = str(e["name"])
+		if nm.is_empty(): continue
+		var mid: Dictionary = wrld.point_at(e, float(e["len"]) * 0.5)
+		var mp: Vector2 = map_p(mid["x"], mid["y"])
+		if mp.x < 40.0 or mp.x > w - 40.0 or mp.y < 36.0 or mp.y > h - 36.0: continue
+		var score: float = float(e["len"]) * (1.6 if int(e["c"]) <= 2 else 1.0)
+		if not best_by_name.has(nm) or score > float(best_by_name[nm]["score"]):
+			best_by_name[nm] = {"name": nm, "score": score, "mp": mp, "dx": float(mid["dx"]), "dy": float(mid["dy"]), "c": int(e["c"]), "len": float(e["len"])}
+	var items: Array = best_by_name.values()
+	items.sort_custom(func(a, b): return float(a["score"]) > float(b["score"]))
+	var placed: Array = [] # Array[Rect2]
+	var drawn: int = 0
+	for it in items:
+		if drawn >= 26: break
+		var nm: String = str(it["name"])
+		var mp: Vector2 = it["mp"]
+		var sz: Vector2 = _font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		var box := Rect2(mp.x - sz.x * 0.5 - 8.0, mp.y - 11.0, sz.x + 16.0, 22.0)
+		var clash: bool = false
+		for r in placed:
+			if r.intersects(box):
+				clash = true; break
+		if clash: continue
+		placed.append(box)
+		var ang: float = atan2(float(it["dy"]), float(it["dx"]))
+		if ang > PI * 0.5: ang -= PI
+		elif ang < -PI * 0.5: ang += PI
+		draw_set_transform(mp, ang, Vector2.ONE)
+		var col: Color = Color("#fff3c4") if int(it["c"]) <= 2 else Color(0.95, 0.96, 0.98, 0.92)
+		draw_string_outline(_font, Vector2(-sz.x * 0.5, sz.y * 0.3), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, 3, Color(0, 0, 0, 0.88))
+		draw_string(_font, Vector2(-sz.x * 0.5, sz.y * 0.3), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+		drawn += 1
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

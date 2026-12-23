@@ -79,7 +79,9 @@ func rnd_spot(x: float, y: float, r0: float, r1: float) -> Dictionary:
 		var sx: float = r["x"] - r["dir"][1] * off; var sy: float = r["y"] + r["dir"][0] * off
 		if not wrld.solid_at(sx, sy):
 			var f: Dictionary = wrld.free_spot(sx, sy, 60.0)
-			return {"x": f["x"], "y": f["y"], "name": e["name"] if not str(e["name"]).is_empty() else "destino"}
+			var loc: Dictionary = wrld.location_at(f["x"], f["y"])
+			var spot_nm: String = str(loc["label"]) if not str(loc["label"]).is_empty() else (str(e["name"]) if not str(e["name"]).is_empty() else "destino")
+			return {"x": f["x"], "y": f["y"], "name": spot_nm}
 	var f: Dictionary = wrld.free_spot(x + GMath.rnd(-r1, r1), y + GMath.rnd(-r1, r1))
 	return {"x": f["x"], "y": f["y"], "name": "destino"}
 
@@ -217,7 +219,9 @@ func gen_zones() -> void:
 			var e: Dictionary = wrld.RG["edges"][r["e"]]
 			var off: float = e["hw"] + 20.0
 			var f: Dictionary = wrld.free_spot(r["x"] - r["dir"][1] * off, r["y"] + r["dir"][0] * off, 200.0)
-			var nm: String = e["name"] if not str(e["name"]).is_empty() else ("Setor " + str(ZONES.size() + 1))
+			var dist_n: String = wrld.district_name_at(f["x"], f["y"])
+			var st_n: String = str(e["name"])
+			var nm: String = (dist_n + " · " + st_n) if (dist_n != "Zona Rural" and not st_n.is_empty()) else (st_n if not st_n.is_empty() else (dist_n + " " + str(ZONES.size() + 1)))
 			if used.has(nm): nm += " " + str(ZONES.size() + 1)
 			used[nm] = true
 			ZONES.append({"x": f["x"], "y": f["y"], "name": nm, "cx": x, "cy": y, "S": S, "fac": facs[(i * 7 + j * 3) % 3]})
