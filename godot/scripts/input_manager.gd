@@ -47,6 +47,7 @@ func clear_held() -> void:
 	IN["fire"] = false
 	IN["alt"] = false
 	IN["aim"] = false
+	IN["keys"] = {"u": false, "d": false, "l": false, "r": false}
 	reset_joy()
 
 func reset_joy() -> void:
@@ -82,6 +83,18 @@ func move_vec() -> Dictionary:
 		return {"x": x / m, "y": y / m, "m": 1.0, "kb": true}
 	return {"x": 0.0, "y": 0.0, "m": 0.0, "kb": bool(k.get("u", false) or k.get("d", false) or k.get("l", false) or k.get("r", false))}
 
+func _release(ke: InputEventKey) -> void:
+	match ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode:
+		KEY_W, KEY_UP: IN["keys"]["u"] = false
+		KEY_S, KEY_DOWN: IN["keys"]["d"] = false
+		KEY_A, KEY_LEFT: IN["keys"]["l"] = false
+		KEY_D, KEY_RIGHT: IN["keys"]["r"] = false
+		KEY_SPACE: IN["fire"] = false
+		KEY_SHIFT: IN["alt"] = false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and GState.ui != null: clear_held()
+
 func _unhandled_input(event: InputEvent) -> void:
 	var G: Dictionary = GState.G
 	if G["mode"] != "play": return
@@ -89,6 +102,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Teclado
 	if event is InputEventKey:
 		var ke := event as InputEventKey
+		if not ke.pressed: _release(ke) # soltar vale sempre, mesmo com mapa ou rádio abertos
 		if GState.ui.radio_is_open():
 			if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
 				GState.ui.toggle_radio()
@@ -99,7 +113,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				GState.full_map.handle_key(ke)
 				get_viewport().set_input_as_handled()
 			return
-		var k: Key = ke.keycode
+		var k: Key = ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode
 		var kmap: Dictionary = {
 			KEY_W: "u", KEY_UP: "u", KEY_S: "d", KEY_DOWN: "d",
 			KEY_A: "l", KEY_LEFT: "l", KEY_D: "r", KEY_RIGHT: "r",
@@ -139,7 +153,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					GState.renderer.toggle_cam_focus(true)
 					get_viewport().set_input_as_handled()
 			elif k == KEY_R:
-				if not G["paused"]: GState.audio.next_station()
+				if not G["paused"] and not GState.player_ctrl.start_reload(): GState.audio.next_station()
+			elif k >= KEY_1 and k <= KEY_7:
+				if not G["paused"]: GState.player_ctrl.pick_weapon(int(k - KEY_1))
 			elif k == KEY_O:
 				GState.ui.toggle_radio()
 			elif k == KEY_M:
@@ -194,11 +210,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			var pl_m: Variant = G["player"]
 			var aiming_now: bool = pl_m != null and bool(pl_m.get("aiming", false))
 			var sens_k: float = clampf(float(cam.get("fov", 54.0)) / 54.0, 0.14, 1.0) if aiming_now else 1.0
-			var p_min: float = -0.40 if aiming_now else 0.04
-			var p_max: float = 0.62 if aiming_now else 0.85
+			var p_min: float = -0.40 if aiming_now else -0.28
+			var p_max: float = 0.62 if aiming_now else 0.95
 			cam["yaw"] = float(cam["yaw"]) + mm.relative.x * 0.0042 * sens_k
 			cam["pitch"] = clampf(float(cam["pitch"]) + mm.relative.y * 0.0028 * sens_k, p_min, p_max)
-			cam["lookT"] = 1.6
+			cam["lookT"] = 1.6; cam["mouseT"] = 0.7; cam["fol"] = 0.0
 			if GState.ui != null: GState.ui.hide_hints()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

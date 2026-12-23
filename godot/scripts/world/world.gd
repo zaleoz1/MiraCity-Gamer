@@ -45,6 +45,15 @@ var DK: PackedFloat32Array = PackedFloat32Array()
 var DEM: PackedFloat32Array = PackedFloat32Array()
 var RIVERS: Array = []
 var BRIDGES: Array = []
+# Pontes: espessura da laje, largura da calçada e altura do meio-fio (o desenho e a física usam os mesmos números)
+const DECK_T: float = 8.0
+const WALK_W: float = 16.0
+const CURB_H: float = 3.2
+var HG0: PackedFloat32Array = PackedFloat32Array() # relevo antes de escavar os rios
+var CD: PackedFloat32Array = PackedFloat32Array()  # distância de cada ponto da grade até a margem
+var NB: PackedByteArray = PackedByteArray()        # quadrados onde não se constrói (leito, margem e pontes)
+var BFL: PackedByteArray = PackedByteArray()       # células da grade com tabuleiro de ponte
+var BSEG: Dictionary = {}                          # célula -> trechos de tabuleiro
 
 const ROAD_GAP: float = 20.0
 const LIGHT_GREEN: float = 6.0
@@ -477,6 +486,7 @@ func raster_poly(P: Array, fn: Callable) -> void:
 				fn.call(row + tx)
 
 func poly_free(P: Array, ok: Callable) -> bool:
+	if poly_no_build(P): return false
 	var T: float = GMath.T
 	var x0: float = INF
 	var y0: float = INF
@@ -631,32 +641,45 @@ func ground_h(x: float, y: float) -> float:
 func deck_at(k: int) -> bool:
 	return DK[k] > 1.0
 
+# Altura do tabuleiro da ponte exatamente onde ele é desenhado (-INF se não houver ponte ali)
+func deck_h(x: float, y: float) -> float:
+	if BFL.is_empty(): return -INF
+	var i: int = int(floor(x / HGS)); var j: int = int(floor(y / HGS))
+	if i < 0 or j < 0 or i >= HGW or j >= HGH: return -INF
+	var c: int = j * HGW + i
+	if BFL[c] == 0: return -INF
+	var bd: float = INF
+	var h: float = -INF
+	for q: PackedFloat32Array in BSEG[c]:
+		# ax ay ah bx by bh hw ho first last open0 open1
+		var dx: float = q[3] - q[0]; var dy: float = q[4] - q[1]
+		var l2: float = dx * dx + dy * dy
+		var t0: float = ((x - q[0]) * dx + (y - q[1]) * dy) / (l2 if l2 > 0.0 else 1.0)
+		var t: float = clampf(t0, 0.0, 1.0)
+		var ex: float = q[0] + dx * t - x; var ey: float = q[1] + dy * t - y
+		var d: float = ex * ex + ey * ey
+		if d < bd:
+			bd = d
+			if d > q[7] * q[7] or (q[8] > 0.0 and t0 < 0.0) or (q[9] > 0.0 and t0 > 1.0):
+				h = -INF
+				continue
+			var l: float = dx * (y - q[1]) - dy * (x - q[0])
+			var walk: bool = d > q[6] * q[6] and q[10 if l > 0.0 else 11] == 0.0
+			h = lerpf(q[2], q[5], t) + (CURB_H if walk else 1.2)
+	return h
+
+# Altura onde se pisa: o tabuleiro da ponte ou o chão
 func surf_h(x: float, y: float) -> float:
+	var d: float = deck_h(x, y)
+	return ground_h(x, y) if d == -INF else d
+
+func _h0(x: float, y: float) -> float:
 	var fx: float = clampf(x / HGS, 0.0, float(HGW) - 1.001)
 	var fy: float = clampf(y / HGS, 0.0, float(HGH) - 1.001)
-	var x0: int = int(fx)
-	var y0: int = int(fy)
-	var tx: float = fx - float(x0)
-	var ty: float = fy - float(y0)
+	var x0: int = int(fx); var y0: int = int(fy)
+	var tx: float = fx - float(x0); var ty: float = fy - float(y0)
 	var i: int = y0 * HGW + x0
-	var d0: bool = DK[i] > 1.0
-	var d1: bool = DK[i + 1] > 1.0
-	var d2: bool = DK[i + HGW] > 1.0
-	var d3: bool = DK[i + HGW + 1] > 1.0
-	if not (d0 or d1 or d2 or d3):
-		return (HG[i] * (1.0 - tx) + HG[i + 1] * tx) * (1.0 - ty) + (HG[i + HGW] * (1.0 - tx) + HG[i + HGW + 1] * tx) * ty
-	var fb: float = 0.0
-	var cnt: int = 0
-	if d0: fb += DK[i]; cnt += 1
-	if d1: fb += DK[i + 1]; cnt += 1
-	if d2: fb += DK[i + HGW]; cnt += 1
-	if d3: fb += DK[i + HGW + 1]; cnt += 1
-	fb = fb / float(cnt) if cnt > 0 else 0.0
-	var v0: float = DK[i] if d0 else fb
-	var v1: float = DK[i + 1] if d1 else fb
-	var v2: float = DK[i + HGW] if d2 else fb
-	var v3: float = DK[i + HGW + 1] if d3 else fb
-	return (v0 * (1.0 - tx) + v1 * tx) * (1.0 - ty) + (v2 * (1.0 - tx) + v3 * tx) * ty
+	return (HG0[i] * (1.0 - tx) + HG0[i + 1] * tx) * (1.0 - ty) + (HG0[i + HGW] * (1.0 - tx) + HG0[i + HGW + 1] * tx) * ty
 
 func build_terrain() -> void:
 	decode_dem()
@@ -706,43 +729,65 @@ func build_terrain() -> void:
 				hs[i] = a / float(c)
 		var wk: int = int(w["k"])
 		var hw: float = 75.0 if wk == 0 else 26.0
-		var depth: float = 62.0 if wk == 0 else 30.0
-		var lvl: float = 26.0 if wk == 0 else 14.0
+		var depth: float = 62.0 if wk == 0 else 38.0
+		var lvl: float = 26.0 if wk == 0 else 19.0
 		var rpts: Array = []
 		for i in range(S.size()):
 			rpts.append([S[i][0], S[i][1], hs[i]])
 		RIVERS.append({"pts": rpts, "hw": hw, "depth": depth, "lvl": lvl, "k": wk})
 
+	# a ladeira da Rui Barbosa vem antes: o rio é escavado sobre o relevo final
+	_sculpt_rui_barbosa_slope()
+	_carve_rivers()
+
+func _carve_rivers() -> void:
+	HG0 = HG.duplicate()
+	CD = PackedFloat32Array(); CD.resize(HGW * HGH); CD.fill(1e6)
 	for r in RIVERS:
-		var R: float = r["hw"] + 130.0
-		var hw05: float = r["hw"] * 0.5
-		var span_inv: float = 1.0 / (R - hw05)
+		var hw: float = r["hw"]
+		var R: float = hw + (130.0 if int(r["k"]) == 0 else 75.0)
+		var M: float = hw + 150.0
+		var M2: float = M * M
 		var depth: float = r["depth"]
-		for pt in r["pts"]:
-			var px: float = pt[0]
-			var py: float = pt[1]
-			var hc: float = pt[2]
-			var j0: int = maxi(0, int(floor((py - R) / HGS)))
-			var j1: int = mini(HGH - 1, int(ceil((py + R) / HGS)))
-			var i0: int = maxi(0, int(floor((px - R) / HGS)))
-			var i1: int = mini(HGW - 1, int(ceil((px + R) / HGS)))
-			for j in range(j0, j1 + 1):
-				var wy: float = float(j) * HGS
+		var rp: Array = r["pts"]
+		for s in range(1, rp.size()):
+			var ax: float = rp[s - 1][0]; var ay: float = rp[s - 1][1]; var ah: float = rp[s - 1][2]
+			var bx: float = rp[s][0]; var by: float = rp[s][1]; var bh: float = rp[s][2]
+			var dx: float = bx - ax; var dy: float = by - ay
+			var l2: float = maxf(dx * dx + dy * dy, 1e-6)
+			var i0: int = maxi(0, int(floor((minf(ax, bx) - M) / HGS))); var i1: int = mini(HGW - 1, int(ceil((maxf(ax, bx) + M) / HGS)))
+			for j in range(maxi(0, int(floor((minf(ay, by) - M) / HGS))), mini(HGH - 1, int(ceil((maxf(ay, by) + M) / HGS))) + 1):
+				var y: float = float(j) * HGS
+				for i in range(i0, i1 + 1):
+					var x: float = float(i) * HGS
+					var u: float = clampf(((x - ax) * dx + (y - ay) * dy) / l2, 0.0, 1.0)
+					var ex: float = ax + dx * u - x; var ey: float = ay + dy * u - y
+					var d2: float = ex * ex + ey * ey
+					if d2 > M2: continue
+					var d: float = sqrt(d2)
+					var k: int = j * HGW + i
+					if d - hw < CD[k]: CD[k] = d - hw
+					if d > R: continue
+					var hc: float = lerpf(ah, bh, u)
+					var t: float = clampf((d - hw * 0.5) / (R - hw * 0.5), 0.0, 1.0)
+					var sm: float = t * t * (3.0 - 2.0 * t)
+					# margens convergem para o terreno original
+					HG[k] = minf(HG[k], minf(hc - depth * (1.0 - sm), hc + (HG0[k] - hc) * sm))
+	# as ruas à beira do rio ficam no nível delas: só o leito é escavado
+	for e in RG["edges"]:
+		var R: float = e["hw"] + 60.0
+		var pts: Array = e["pts"]
+		for k in range(1, pts.size()):
+			var ax: float = pts[k - 1][0]; var ay: float = pts[k - 1][1]; var bx: float = pts[k][0]; var by: float = pts[k][1]
+			var i0: int = maxi(0, int(floor((minf(ax, bx) - R) / HGS))); var i1: int = mini(HGW - 1, int(ceil((maxf(ax, bx) + R) / HGS)))
+			for j in range(maxi(0, int(floor((minf(ay, by) - R) / HGS))), mini(HGH - 1, int(ceil((maxf(ay, by) + R) / HGS))) + 1):
 				var row: int = j * HGW
 				for i in range(i0, i1 + 1):
-					var d: float = GMath.dist(float(i) * HGS, wy, px, py)
-					if d > R:
-						continue
-					var t: float = clampf((d - hw05) * span_inv, 0.0, 1.0)
-					var sm: float = t * t * (3.0 - 2.0 * t)
-					var target: float = hc - depth * (1.0 - sm)
-					var k: int = row + i
-					var blend: float = hc + (HG[k] - hc) * sm
-					var m: float = minf(target, blend)
-					if m < HG[k]:
-						HG[k] = m
-
-	_sculpt_rui_barbosa_slope()
+					var c: int = row + i
+					var cd: float = CD[c]
+					if cd > 150.0 or cd < -16.0: continue
+					var d2: float = GMath.seg_d2(ax, ay, bx, by, float(i) * HGS, float(j) * HGS)
+					if d2 < R * R and (cd > 5.0 or d2 < (R - 25.0) * (R - 25.0)): HG[c] = HG0[c]
 
 func _smooth_ramp(t_in: float) -> float:
 	var t: float = clampf(t_in, 0.0, 1.0)
@@ -843,231 +888,254 @@ func _sculpt_rui_barbosa_slope() -> void:
 			var idx: int = row + i
 			HG[idx] = lerpf(HG[idx], h_tgt, w_tot)
 
-func river_dist(x: float, y: float, max_r: float) -> Dictionary:
-	var best: float = INF
-	var br: Variant = null
-	var bp: Variant = null
+# Distância até a margem mais próxima (negativa dentro do rio) e nível da água ali
+func shore(x: float, y: float) -> Vector2:
+	var c: int = clampi(int(round(y / HGS)), 0, HGH - 1) * HGW + clampi(int(round(x / HGS)), 0, HGW - 1)
+	if CD[c] > 110.0: return Vector2(CD[c], -1e9)
+	var bd: float = 1e18
+	var o := Vector2(1e6, -1e9)
 	for r in RIVERS:
-		for p in r["pts"]:
-			if absf(p[0] - x) > max_r or absf(p[1] - y) > max_r:
-				continue
-			var d: float = GMath.dist(p[0], p[1], x, y)
-			if d < best:
-				best = d
-				br = r
-				bp = p
-	return {"d": best, "r": br, "p": bp}
+		var rp: Array = r["pts"]
+		for i in range(1, rp.size()):
+			var a: Array = rp[i - 1]
+			if absf(a[0] - x) > 320.0 or absf(a[1] - y) > 320.0: continue
+			var b: Array = rp[i]
+			var d: float = sqrt(GMath.seg_d2(a[0], a[1], b[0], b[1], x, y)) - r["hw"]
+			if d < bd:
+				bd = d
+				o = Vector2(d, (a[2] + b[2]) * 0.5 - r["lvl"])
+	return o
 
-func build_bridges() -> void:
-	BRIDGES.clear()
-	var DKd: PackedFloat32Array = PackedFloat32Array()
-	DKd.resize(HGW * HGH)
-	DKd.fill(1e9)
-	var drop_at: Callable = func(x: float, y: float) -> float: return dem_at(x, y) - ground_h(x, y)
+func _seg_cross(a: Array, b: Array, c: Array, d: Array) -> float:
+	var rx: float = b[0] - a[0]; var ry: float = b[1] - a[1]; var sx: float = d[0] - c[0]; var sy: float = d[1] - c[1]
+	var k: float = rx * sy - ry * sx
+	if absf(k) < 1e-9: return -1.0
+	var t: float = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / k
+	var u: float = ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / k
+	return t if (t >= 0.0 and t <= 1.0 and u >= 0.0 and u <= 1.0) else -1.0
 
-	for e in RG["edges"]:
-		var S: Array = []
-		var s: float = 0.0
-		while s <= e["len"]:
-			var p: Dictionary = point_at(e, s)
-			S.append({"x": p["x"], "y": p["y"], "s": s, "inr": false})
-			s += 8.0
-		var any: bool = false
-		for q in S:
-			var rd: Dictionary = river_dist(q["x"], q["y"], 280.0)
-			if rd["r"] != null and rd["d"] < rd["r"]["hw"] + 90.0:
-				q["inr"] = true
-				any = true
-		if not any:
-			continue
-
-		var i: int = 0
-		while i < S.size():
-			if not S[i]["inr"]:
-				i += 1
-				continue
-			var j: int = i
-			while j + 1 < S.size() and S[j + 1]["inr"]:
-				j += 1
-			var a: int = i
-			var b: int = j
-			while a > 0 and drop_at.call(S[a]["x"], S[a]["y"]) > 5.0:
-				a -= 1
-			while b < S.size() - 1 and drop_at.call(S[b]["x"], S[b]["y"]) > 5.0:
-				b += 1
-			a = maxi(0, a - 3)
-			b = mini(S.size() - 1, b + 3)
-			var mid: Dictionary = S[(i + j) >> 1]
-			var ux: float = S[b]["x"] - S[a]["x"]
-			var uy: float = S[b]["y"] - S[a]["y"]
-			var ul: float = sqrt(ux * ux + uy * uy)
-			if ul == 0.0:
-				ul = 1.0
-			ux /= ul
-			uy /= ul
-
-			var left: Array = _bridge_along(S[a]["x"], S[a]["y"], -ux, -uy, drop_at)
-			var right: Array = _bridge_along(S[b]["x"], S[b]["y"], ux, uy, drop_at)
-			var span_pts: Array = S.slice(a, b + 1)
-			var chain: Array = left.duplicate()
-			chain.reverse()
-			chain.append_array(span_pts)
-			chain.append_array(right)
-			var nL: int = left.size()
-			var nS: int = span_pts.size()
-			var nR: int = right.size()
-
-			var hA: float = _bridge_dry_h(chain, false, drop_at)
-			var hB: float = _bridge_dry_h(chain, true, drop_at)
-			var mid_g: float = ground_h(mid["x"], mid["y"])
-			var deck: float = maxf(hA, hB)
-			if deck - mid_g < 16.0:
-				deck = mid_g + 16.0
-			var i0: int = nL
-			var i1: int = nL + nS - 1
-			var pts: Array = []
-			for k in range(chain.size()):
-				var p: Dictionary = chain[k]
-				var h: float
-				if k < i0:
-					var t: float = float(k) / float(nL - 1) if nL > 1 else 1.0
-					h = lerpf(hA, deck, t)
-				elif k > i1:
-					var t: float = float(k - i1 - 1) / float(maxi(1, nR - 1)) if nR > 1 else 1.0
-					h = lerpf(deck, hB, t)
-				else:
-					var lift: float = maxf(0.0, minf(4.0, (deck - mid_g - 12.0) * 0.2))
-					var u: float = float(k - i0) / float(nS - 1) if nS > 1 else 0.5
-					h = deck + sin(u * PI) * lift
-				pts.append([p["x"], p["y"], h])
-			if pts.size() > 3:
-				var sm: Array = [pts[0]]
-				for k in range(1, pts.size() - 1):
-					sm.append([(pts[k - 1][0] + pts[k][0] + pts[k + 1][0]) / 3.0, (pts[k - 1][1] + pts[k][1] + pts[k + 1][1]) / 3.0, pts[k][2]])
-				sm.append(pts[pts.size() - 1])
-				pts = sm
-
-			if _bridge_hits_existing(pts, e["w"]):
-				i = j + 1
-				continue
-			BRIDGES.append({"pts": pts, "w": e["w"], "e": e["idx"]})
-			e["bridge"] = true
-			var R: float = e["hw"] + 30.0
-			var R2: float = R * R
-			for k in range(1, pts.size()):
-				var A: Variant = pts[k - 1]
-				var B: Variant = pts[k]
-				var x0: float = minf(A[0], B[0]) - R
-				var x1: float = maxf(A[0], B[0]) + R
-				var y0: float = minf(A[1], B[1]) - R
-				var y1: float = maxf(A[1], B[1]) + R
-				for jj in range(int(floor(y0 / HGS)), int(ceil(y1 / HGS)) + 1):
-					if jj < 0 or jj >= HGH:
-						continue
-					var py: float = float(jj) * HGS
-					for ii in range(int(floor(x0 / HGS)), int(ceil(x1 / HGS)) + 1):
-						if ii < 0 or ii >= HGW:
-							continue
-						var px: float = float(ii) * HGS
-						var d2: float = GMath.seg_d2(A[0], A[1], B[0], B[1], px, py)
-						if d2 > R2:
-							continue
-						var dx: float = B[0] - A[0]
-						var dy: float = B[1] - A[1]
-						var l2: float = dx * dx + dy * dy
-						if l2 == 0.0:
-							l2 = 1.0
-						var t: float = clampf(((px - A[0]) * dx + (py - A[1]) * dy) / l2, 0.0, 1.0)
-						var h: float = lerpf(A[2], B[2], t) + 1.2
-						var k0: int = jj * HGW + ii
-						var d: float = sqrt(d2)
-						if d < DKd[k0]:
-							DKd[k0] = d
-							DK[k0] = h
-				var edge_c: int = e["c"]
-				raster_seg(A[0], A[1], B[0], B[1], e["hw"] + 26.0, func(ti: int):
-					if tiles[ti] == GMath.TW:
-						tiles[ti] = GMath.TS
-				)
-				raster_seg(A[0], A[1], B[0], B[1], e["hw"], func(ti: int):
-					tiles[ti] = GMath.TR
-					rkind[ti] = 1 + edge_c
-				)
-			i = j + 1
-
-	var fill: PackedFloat32Array = DK.duplicate()
-	for j in range(1, HGH - 1):
-		for i in range(1, HGW - 1):
-			var k: int = j * HGW + i
-			if DK[k] > 1.0:
-				continue
-			var s_sum: float = 0.0
-			var c_cnt: int = 0
-			for o in [-1, 1, -HGW, HGW]:
-				if DK[k + o] > 1.0:
-					s_sum += DK[k + o]
-					c_cnt += 1
-			if c_cnt >= 3:
-				fill[k] = s_sum / float(c_cnt)
-	DK = fill
-	bridge_ramps()
-
-func _bridge_along(x: float, y: float, sx: float, sy: float, drop_at: Callable) -> Array:
+# Anda pela rua (e pela continuação dela depois do cruzamento) até sair da margem
+func _bridge_walk(e: Dictionary, s: float, fw: bool, extra: float, used: Dictionary, at: Array) -> Array:
 	var out: Array = []
-	var cx: float = x
-	var cy: float = y
-	var vx: float = sx
-	var vy: float = sy
-	for n in range(40):
-		var nr: Variant = nearest_road(cx + vx * 12.0, cy + vy * 12.0, 22.0)
-		if nr == null:
-			break
-		var rdx: float = nr["dir"][0]
-		var rdy: float = nr["dir"][1]
-		var dot: float = rdx * vx + rdy * vy
-		if dot < 0.0:
-			rdx = -rdx
-			rdy = -rdy
-			dot = -dot
-		if dot < 0.75 or GMath.dist(cx, cy, nr["x"], nr["y"]) < 3.0:
-			break
-		cx = nr["x"]
-		cy = nr["y"]
-		vx = rdx
-		vy = rdy
-		out.append({"x": cx, "y": cy})
-		var rr: Dictionary = river_dist(cx, cy, 240.0)
-		if n > 8 and drop_at.call(cx, cy) < 4.0 and (rr["r"] == null or rr["d"] > rr["r"]["hw"] + 110.0):
-			break
+	var dry: int = 0
+	var far: float = 0.0
+	for _n in range(90):
+		s += 8.0 if fw else -8.0
+		if s < 0.0 or s > e["len"]:
+			var u: int = e["b"] if fw else e["a"]
+			var q: Dictionary = point_at(e, e["len"] if fw else 0.0)
+			var dx: float = q["dx"] if fw else -q["dx"]; var dy: float = q["dy"] if fw else -q["dy"]
+			var best: int = -1; var best_f0: bool = false; var bd: float = 0.6
+			for ei in at[u]:
+				if ei == e["idx"]: continue
+				var f: Dictionary = RG["edges"][ei]
+				var f0: bool = f["a"] == u
+				var fp: Dictionary = point_at(f, 0.0 if f0 else f["len"])
+				var d: float = (1.0 if f0 else -1.0) * (fp["dx"] * dx + fp["dy"] * dy)
+				if d > bd: bd = d; best = ei; best_f0 = f0
+			if best < 0: break
+			var over: float = s - e["len"] if fw else -s
+			e = RG["edges"][best]; fw = best_f0
+			s = over if fw else e["len"] - over
+			used[int(e["idx"])] = true
+		var p: Dictionary = point_at(e, s)
+		out.append([p["x"], p["y"]])
+		dry = dry + 1 if shore(p["x"], p["y"]).x > 30.0 else 0
+		if dry >= 3:
+			far += 8.0
+			if far >= extra: break
 	return out
 
-func _bridge_dry_h(arr: Array, rev: bool, drop_at: Callable) -> float:
-	var pts: Array = arr.duplicate()
-	if rev:
-		pts.reverse()
-	for p in pts:
-		if drop_at.call(p["x"], p["y"]) < 8.0:
-			var d: float = dem_at(p["x"], p["y"])
-			var g: float = ground_h(p["x"], p["y"])
-			return d if drop_at.call(p["x"], p["y"]) > 8.0 else maxf(d, g)
-	var p0: Variant = pts[0]
-	var d0: float = dem_at(p0["x"], p0["y"])
-	var g0: float = ground_h(p0["x"], p0["y"])
-	return d0 if drop_at.call(p0["x"], p0["y"]) > 8.0 else maxf(d0, g0)
+func _s01(t: float) -> float:
+	t = clampf(t, 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
 
-func _bridge_hits_existing(pts: Array, w: float) -> bool:
-	var qm: Variant = pts[pts.size() >> 1]
+# Uma ponte em cada ponto onde uma rua cruza de fato o leito. O tabuleiro segue o traçado da rua, começa e
+# termina no nível dela em terra firme, e sobe o necessário para a laje não encostar na água.
+func build_bridges() -> void:
+	BRIDGES.clear(); BSEG.clear()
+	var edges: Array = RG["edges"]
+	var at: Array = []
+	for _i in range(RG["nodes"].size()): at.append([])
+	for e in edges:
+		at[e["a"]].append(e["idx"])
+		if e["b"] != e["a"]: at[e["b"]].append(e["idx"])
+	var X: Array = []
+	for r in RIVERS:
+		var rp: Array = r["pts"]
+		for i in range(1, rp.size()):
+			var a: Array = rp[i - 1]; var b: Array = rp[i]
+			for ei in edges_near((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, 120.0):
+				var e: Dictionary = edges[ei]
+				var ep: Array = e["pts"]
+				for k in range(1, ep.size()):
+					var t: float = _seg_cross(ep[k - 1], ep[k], a, b)
+					if t >= 0.0: X.append([int(e["c"]), X.size(), ei, e["cum"][k - 1] + t * (e["cum"][k] - e["cum"][k - 1])])
+	X.sort_custom(func(p, q): return p[0] < q[0] or (p[0] == q[0] and p[1] < q[1]))
+	for it_x in X:
+		var e: Dictionary = edges[it_x[2]]
+		var s: float = it_x[3]
+		var c: Dictionary = point_at(e, s)
+		var dup: bool = false
+		for B in BRIDGES:
+			var lim: float = B["w"] * 0.5 + 20.0
+			for p in B["pts"]:
+				if GMath.dist2(p[0], p[1], c["x"], c["y"]) < lim * lim: dup = true; break
+			if dup: break
+		if dup: continue
+		var pts: Array = []
+		var used: Dictionary = {}
+		var lift: float = 0.0
+		for _pass in range(2):
+			used = {int(e["idx"]): true}
+			var extra: float = 16.0 + lift * 9.0
+			pts = _bridge_walk(e, s, false, extra, used, at)
+			pts.reverse()
+			pts.append([c["x"], c["y"]])
+			pts.append_array(_bridge_walk(e, s, true, extra, used, at))
+			var n: int = pts.size()
+			for _it in range(2):
+				var o: Array = pts.duplicate()
+				for i in range(1, n - 1):
+					pts[i] = [(o[i - 1][0] + o[i][0] * 2.0 + o[i + 1][0]) * 0.25, (o[i - 1][1] + o[i][1] * 2.0 + o[i + 1][1]) * 0.25]
+			var H := PackedFloat32Array(); H.resize(n)
+			for i in range(n): H[i] = _h0(pts[i][0], pts[i][1]) - 0.9
+			H[0] = ground_h(pts[0][0], pts[0][1]) - 0.9
+			H[n - 1] = ground_h(pts[n - 1][0], pts[n - 1][1]) - 0.9
+			for _it in range(12):
+				var o: PackedFloat32Array = H.duplicate()
+				for i in range(1, n - 1): H[i] = (o[i - 1] + o[i] * 2.0 + o[i + 1]) * 0.25
+			var i0: int = n; var i1: int = 0
+			var lv := PackedFloat32Array(); lv.resize(n)
+			for i in range(n):
+				var sh: Vector2 = shore(pts[i][0], pts[i][1])
+				lv[i] = sh.y
+				if sh.x < 24.0: i0 = mini(i0, i); i1 = maxi(i1, i)
+			lift = 0.0
+			for i in range(i0, i1 + 1): lift = maxf(lift, lv[i] + DECK_T + 9.0 - H[i])
+			for i in range(n):
+				pts[i] = [pts[i][0], pts[i][1], H[i] + lift * minf(_s01(float(i) / maxf(1.0, i0)), _s01(float(n - 1 - i) / maxf(1.0, n - 1 - i1)))]
+		var ho: float = e["hw"] + WALK_W
+		var open: Array = []
+		# onde outra rua encosta na lateral, o guarda-corpo abre
+		for k in range(1, pts.size()):
+			var a: Array = pts[k - 1]; var b: Array = pts[k]
+			var l: float = maxf(GMath.dist(a[0], a[1], b[0], b[1]), 1e-6)
+			var nx: float = -(b[1] - a[1]) / l; var ny: float = (b[0] - a[0]) / l
+			var pair: Array = [false, false]
+			for si in range(2):
+				var sd: float = 1.0 if si == 0 else -1.0
+				var x: float = (a[0] + b[0]) * 0.5 + nx * sd * (ho + 10.0); var y: float = (a[1] + b[1]) * 0.5 + ny * sd * (ho + 10.0)
+				for ei in edges_near(x, y, 90.0):
+					if used.has(int(ei)): continue
+					var f: Dictionary = edges[ei]
+					var fl: float = (f["hw"] + 4.0) * (f["hw"] + 4.0)
+					for q in range(1, f["pts"].size()):
+						if GMath.seg_d2(f["pts"][q - 1][0], f["pts"][q - 1][1], f["pts"][q][0], f["pts"][q][1], x, y) < fl: pair[si] = true; break
+					if pair[si]: break
+			open.append(pair)
+		BRIDGES.append({"pts": pts, "w": e["w"], "e": e["idx"], "edges": used, "open": open})
+		for i in used.keys(): edges[i]["bridge"] = edges[i]["bridge"] or edges[i]["len"] < 400.0
+		e["bridge"] = true
+
+	BFL = PackedByteArray(); BFL.resize(HGW * HGH); BFL.fill(0)
+	var DKd := PackedFloat32Array(); DKd.resize(HGW * HGH); DKd.fill(1e9)
 	for B in BRIDGES:
-		var bpts: Array = B["pts"]
-		var pm: Variant = bpts[bpts.size() >> 1]
-		if GMath.dist(pm[0], pm[1], qm[0], qm[1]) < 240.0:
-			return true
-		var bw: float = (B["w"] + w) * 0.5 + 30.0
-		for p in pts:
-			for q in bpts:
-				if GMath.dist(p[0], p[1], q[0], q[1]) < bw:
-					return true
-	return false
+		var near: Dictionary = {} # ponto da grade -> [distância, altura, posição ao longo, fora das pontas]
+		var P: Array = B["pts"]
+		var hw: float = B["w"] * 0.5; var ho: float = hw + WALK_W; var R: float = hw + 30.0
+		var n: int = P.size()
+		var edge_c: int = edges[B["e"]]["c"]
+		var cum := PackedFloat32Array(); cum.append(0.0)
+		for i in range(1, n): cum.append(cum[i - 1] + GMath.dist(P[i - 1][0], P[i - 1][1], P[i][0], P[i][1]))
+		var tot: float = cum[n - 1]
+		for k in range(1, n):
+			var A: Array = P[k - 1]; var C: Array = P[k]
+			var dx: float = C[0] - A[0]; var dy: float = C[1] - A[1]
+			var l2: float = maxf(dx * dx + dy * dy, 1e-6)
+			var first: bool = k == 1; var last: bool = k == n - 1
+			var op: Array = B["open"][k - 1]
+			var seg := PackedFloat32Array([A[0], A[1], A[2], C[0], C[1], C[2], hw, ho + 2.0, 1.0 if first else 0.0, 1.0 if last else 0.0, 1.0 if op[0] else 0.0, 1.0 if op[1] else 0.0])
+			for j in range(maxi(0, int(floor((minf(A[1], C[1]) - ho - 4.0) / HGS))), mini(HGH - 1, int(floor((maxf(A[1], C[1]) + ho + 4.0) / HGS))) + 1):
+				for i in range(maxi(0, int(floor((minf(A[0], C[0]) - ho - 4.0) / HGS))), mini(HGW - 1, int(floor((maxf(A[0], C[0]) + ho + 4.0) / HGS))) + 1):
+					var c: int = j * HGW + i
+					BFL[c] = 1
+					if not BSEG.has(c): BSEG[c] = []
+					BSEG[c].append(seg)
+			for j in range(maxi(0, int(floor((minf(A[1], C[1]) - R - 40.0) / HGS))), mini(HGH - 1, int(ceil((maxf(A[1], C[1]) + R + 40.0) / HGS))) + 1):
+				for i in range(maxi(0, int(floor((minf(A[0], C[0]) - R - 40.0) / HGS))), mini(HGW - 1, int(ceil((maxf(A[0], C[0]) + R + 40.0) / HGS))) + 1):
+					var px: float = float(i) * HGS; var py: float = float(j) * HGS
+					var t0: float = ((px - A[0]) * dx + (py - A[1]) * dy) / l2
+					var t: float = clampf(t0, 0.0, 1.0)
+					var d: float = GMath.dist(px, py, A[0] + dx * t, A[1] + dy * t)
+					if d > R + 40.0: continue
+					var c: int = j * HGW + i
+					var q: Variant = near.get(c, null)
+					if q != null and q[0] <= d: continue
+					near[c] = [d, lerpf(A[2], C[2], t), lerpf(cum[k - 1], cum[k], t), (first and t0 < 0.0) or (last and t0 > 1.0)]
+			raster_seg(A[0], A[1], C[0], C[1], hw + 26.0, func(ti: int):
+				if tiles[ti] == GMath.TW: tiles[ti] = GMath.TS)
+			raster_seg(A[0], A[1], C[0], C[1], hw, func(ti: int):
+				tiles[ti] = GMath.TR
+				rkind[ti] = 1 + edge_c)
+		for c in near.keys():
+			var q: Array = near[c]
+			if q[3]: continue
+			if q[0] <= R and q[0] < DKd[c]: DKd[c] = q[0]; DK[c] = q[1] + 1.2
+			# o terreno nunca aparece por cima do tabuleiro (junto às pontas ele encosta por baixo)
+			if q[0] < ho + 20.0: HG[c] = minf(HG[c], q[1] + 0.7 - (3.0 if minf(q[2], tot - q[2]) > 58.0 else 0.0))
+	bridge_ramps()
+	for _it in range(3):
+		for B in BRIDGES:
+			var P: Array = B["pts"]
+			for k in range(1, P.size()):
+				var a: Array = P[k - 1]; var b: Array = P[k]
+				var l: float = maxf(GMath.dist(a[0], a[1], b[0], b[1]), 1e-6)
+				for oi in range(-4, 5):
+					var o: float = float(oi) * 0.25 * (B["w"] * 0.5 + WALK_W)
+					var x: float = (a[0] + b[0]) * 0.5 - (b[1] - a[1]) / l * o; var y: float = (a[1] + b[1]) * 0.5 + (b[0] - a[0]) / l * o
+					var over: float = ground_h(x, y) - (a[2] + b[2]) * 0.5 - 0.9
+					if over > 0.0:
+						var c: int = int(floor(y / HGS)) * HGW + int(floor(x / HGS))
+						for q in [c, c + 1, c + HGW, c + HGW + 1]: HG[q] -= over
+	# iluminação da ponte: os mesmos postes da rua, alternando os lados
+	for B in BRIDGES:
+		var P: Array = B["pts"]
+		var s: float = 0.0; var nxt: float = 34.0; var side: float = 1.0
+		for k in range(1, P.size()):
+			var a: Array = P[k - 1]; var b: Array = P[k]
+			var l: float = maxf(GMath.dist(a[0], a[1], b[0], b[1]), 1e-6)
+			s += l
+			if s < nxt: continue
+			if B["open"][k - 1][0 if side > 0.0 else 1]:
+				side = -side
+				if B["open"][k - 1][0 if side > 0.0 else 1]: continue
+			var o: float = side * (B["w"] * 0.5 + WALK_W - 3.0)
+			decor.append({"x": b[0] - (b[1] - a[1]) / l * o, "y": b[1] + (b[0] - a[0]) / l * o, "type": "lamp", "next": null, "bridge": true})
+			side = -side; nxt = s + 110.0
+	NB = PackedByteArray(); NB.resize(MW * MH); NB.fill(0)
+	for r in RIVERS:
+		var rp: Array = r["pts"]
+		for i in range(1, rp.size()): raster_seg(rp[i - 1][0], rp[i - 1][1], rp[i][0], rp[i][1], r["hw"] + 30.0, func(k: int): NB[k] = 1)
+	for B in BRIDGES:
+		var P: Array = B["pts"]
+		for i in range(1, P.size()): raster_seg(P[i - 1][0], P[i - 1][1], P[i][0], P[i][1], B["w"] * 0.5 + WALK_W + 22.0, func(k: int): NB[k] = 1)
+
+func no_build(x: float, y: float) -> bool:
+	if NB.is_empty(): return false
+	var tx: int = int(floor(x / GMath.T)); var ty: int = int(floor(y / GMath.T))
+	return tx >= 0 and ty >= 0 and tx < MW and ty < MH and NB[ty * MW + tx] != 0
+
+func poly_no_build(P: Array) -> bool:
+	if NB.is_empty(): return false
+	for i in range(P.size()):
+		var a: Array = P[i]; var b: Array = P[(i + 1) % P.size()]
+		for t in [0.0, 0.2, 0.4, 0.6, 0.8]:
+			if no_build(lerpf(a[0], b[0], t), lerpf(a[1], b[1], t)): return true
+	var hit: Array = [false]
+	raster_poly(P, func(k: int):
+		if NB[k] != 0: hit[0] = true)
+	return hit[0]
 
 func bridge_ramps() -> void:
 	var S: float = HGS
@@ -1485,7 +1553,7 @@ func gen_world() -> void:
 		var pts: Array = p["pts"]
 		for k in range(1, pts.size()):
 			raster_seg(float(pts[k - 1][0]), float(pts[k - 1][1]), float(pts[k][0]), float(pts[k][1]), 12.0, func(idx: int):
-				if tiles[idx] == GMath.TG or tiles[idx] == GMath.TW:
+				if tiles[idx] == GMath.TG:
 					tiles[idx] = GMath.TSA
 			)
 
@@ -1520,7 +1588,7 @@ func gen_world() -> void:
 		var wall: String = "#c9d3e3" if a["kind"] == "police" else ("#fff6e0" if a["kind"] == "townhall" else "#f1e6d0")
 		var roof: String = "#24407a" if a["kind"] == "police" else ("#1f6f5c" if a["kind"] == "townhall" else "#9a8f80")
 		var P: Variant = cut_from_street(a["P"])
-		if P == null:
+		if P == null or poly_no_build(P):
 			continue
 		var lbl: String = "PREFEITURA" if a["kind"] == "townhall" else ("POLÍCIA" if a["kind"] == "police" else str(a["name"]).to_upper().substr(0, 20))
 		var b: Dictionary = add_building(P, h, "special", roof, wall, {"label": lbl, "real": true})
@@ -1633,7 +1701,7 @@ func gen_world() -> void:
 			if rkind[idx] != 0: counts[1] += 1
 			if tiles[idx] == GMath.TB or tiles[idx] == GMath.TW: counts[2] += 1
 		)
-		if counts[0] == 0 or counts[1] > 0 or float(counts[2]) / float(counts[0]) > 0.25:
+		if counts[0] == 0 or counts[1] > 0 or float(counts[2]) / float(counts[0]) > 0.25 or poly_no_build(Pfit):
 			skip_b += 1
 			continue
 		var cx: float = 0.0
@@ -1683,7 +1751,7 @@ func gen_world() -> void:
 			continue
 		var u: float = urban_at(x, y)
 		var prob: float = 0.5 if t == GMath.TP else (0.18 if u > 260.0 else 0.42)
-		if rng.next() > prob or on_road(x, y, 12.0):
+		if rng.next() > prob or on_road(x, y, 12.0) or no_build(x, y):
 			continue
 		if tile_at(x + 20.0, y) == GMath.TB or tile_at(x - 20.0, y) == GMath.TB or tile_at(x, y + 20.0) == GMath.TB or tile_at(x, y - 20.0) == GMath.TB:
 			continue
@@ -1704,7 +1772,7 @@ func gen_world() -> void:
 		while s < e["len"] - 20.0:
 			var p: Dictionary = point_at(e, s)
 			var o: Dictionary = {"x": p["x"] + p["dy"] * (e["hw"] + 10.0), "y": p["y"] - p["dx"] * (e["hw"] + 10.0), "type": "lamp", "next": null}
-			if tile_at(o["x"], o["y"]) == GMath.TB or on_road(o["x"], o["y"], 5.0):
+			if tile_at(o["x"], o["y"]) == GMath.TB or on_road(o["x"], o["y"], 5.0) or shore(o["x"], o["y"]).x < 12.0 or deck_h(o["x"], o["y"]) != -INF:
 				prev = null
 				s += 300.0
 				continue
@@ -1864,7 +1932,7 @@ func build_lights() -> void:
 				x = p["x"] + dy * sd * (e["hw"] + 8.0) - dx * bk
 				y = p["y"] - dx * sd * (e["hw"] + 8.0) - dy * bk
 				var t: int = tile_at(x, y)
-				if t != GMath.TW and t != GMath.TB and not on_road(x, y, 2.0):
+				if t != GMath.TW and t != GMath.TB and not on_road(x, y, 2.0) and shore(x, y).x > 12.0 and deck_h(x, y) == -INF:
 					ok = true
 					break
 			if not ok:

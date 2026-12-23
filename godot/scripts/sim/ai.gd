@@ -6,14 +6,12 @@ extends RefCounted
 const FF_R: int = 60
 const FF_SIZE: int = 121
 var ff_dist: PackedInt32Array = PackedInt32Array()
-var ff_q: PackedInt32Array = PackedInt32Array()
 var ff_ox: int = 0
 var ff_oy: int = 0
 var ff_t: float = 0.0
 
 func _init():
-	ff_dist.resize(FF_SIZE * FF_SIZE)
-	ff_q.resize(FF_SIZE * FF_SIZE)
+	ff_dist.resize(FF_SIZE * FF_SIZE); ff_dist.fill(-1)
 
 func drive_toward(c: Dictionary, tx: float, ty: float, speed_t_in: float) -> float:
 	var speed_t: float = speed_t_in
@@ -437,25 +435,45 @@ func update_flow(dt: float) -> void:
 	var pl: Dictionary = GState.G["player"]
 	var f: Dictionary = pl["car"] if pl["car"] != null else pl
 	var wrld: Variant = GState.world
-	ff_ox = int(floor(f["x"] / GMath.T)) - FF_R
-	ff_oy = int(floor(f["y"] / GMath.T)) - FF_R
-	ff_dist.fill(-1)
+	if _ff_task >= 0:
+		if not WorkerThreadPool.is_task_completed(_ff_task):
+			ff_t = 0.0; return
+		_ff_wait()
+		ff_dist = _ff_new; ff_ox = _ff_nx; ff_oy = _ff_ny
+	_ff_nx = int(floor(f["x"] / GMath.T)) - FF_R
+	_ff_ny = int(floor(f["y"] / GMath.T)) - FF_R
+	_ff_task = WorkerThreadPool.add_task(_flow_job.bind(wrld.tiles, _ff_nx, _ff_ny, wrld.MW, wrld.MH))
+
+var _ff_task: int = -1
+var _ff_new := PackedInt32Array()
+var _ff_nx: int = 0
+var _ff_ny: int = 0
+func _ff_wait() -> void:
+	if _ff_task >= 0: WorkerThreadPool.wait_for_task_completion(_ff_task); _ff_task = -1
+
+func _flow_job(tiles: PackedByteArray, ox: int, oy: int, mw: int, mh: int) -> void:
+	var dist_v := PackedInt32Array(); dist_v.resize(FF_SIZE * FF_SIZE); dist_v.fill(-1)
+	var q := PackedInt32Array(); q.resize(FF_SIZE * FF_SIZE)
 	var head: int = 0; var tail: int = 0
 	var st: int = FF_R * FF_SIZE + FF_R
-	ff_dist[st] = 0; ff_q[tail] = st; tail += 1
+	dist_v[st] = 0; q[tail] = st; tail += 1
 	while head < tail:
-		var k: int = ff_q[head]; head += 1
+		var k: int = q[head]; head += 1
 		var x: int = k % FF_SIZE
 		var y: int = k / FF_SIZE
-		var d: int = ff_dist[k] + 1
+		var d: int = dist_v[k] + 1
 		for dd in range(4):
 			var nx: int = x + MiradorWorld.DX[dd]
 			var ny: int = y + MiradorWorld.DY[dd]
 			if nx < 0 or ny < 0 or nx >= FF_SIZE or ny >= FF_SIZE: continue
 			var nk: int = ny * FF_SIZE + nx
-			if ff_dist[nk] >= 0: continue
-			if wrld.is_solid(wrld.tget(ff_ox + nx, ff_oy + ny)): continue
-			ff_dist[nk] = d; ff_q[tail] = nk; tail += 1
+			if dist_v[nk] >= 0: continue
+			var tx: int = ox + nx; var ty: int = oy + ny
+			if tx < 0 or ty < 0 or tx >= mw or ty >= mh: continue
+			var t: int = tiles[ty * mw + tx]
+			if t == GMath.TB or t == GMath.TW or t == GMath.TF: continue
+			dist_v[nk] = d; q[tail] = nk; tail += 1
+	_ff_new = dist_v
 
 func flow_dir(x: float, y: float) -> Variant:
 	var tx: int = int(floor(x / GMath.T)) - ff_ox
@@ -668,22 +686,18 @@ func update_ped(p: Dictionary, dt: float) -> void:
 			p["x"] += p["kx"] * dt; p["y"] += p["ky"] * dt
 			var k: float = exp(-4.0 * dt)
 			p["kx"] *= k; p["ky"] *= k
-			var push: Vector2 = GState.collision.circle_push(p["x"], p["y"], p["r"])
+			var push: Vector2 = GState.collision.circle_push(p["x"], p["y"], MiradorCollision.PED_R)
 			p["x"] += push.x; p["y"] += push.y
 		else:
 			p["kx"] = 0.0; p["ky"] = 0.0
 		return
 	p["cool"] -= dt
 	if p["pk"] != "player":
-		if GState.world.solid_at(p["x"], p["y"]):
-			var spush: Vector2 = GState.collision.circle_push(p["x"], p["y"], p["r"])
-			if spush.x != 0.0 or spush.y != 0.0:
-				p["x"] += spush.x; p["y"] += spush.y; p["wallT"] = 0.0
-			else:
-				p["wallT"] = float(p.get("wallT", 0.0)) + dt
-				if p["wallT"] > 1.8:
-					var f: Dictionary = GState.world.free_spot(p["x"], p["y"], 90.0)
-					p["x"] = f["x"]; p["y"] = f["y"]; p["wallT"] = 0.0; p["wps"] = null; p.erase("pe")
+		if GState.collision.wall_at(p["x"], p["y"]):
+			p["wallT"] = float(p.get("wallT", 0.0)) + dt
+			if p["wallT"] > 1.0:
+				var f: Dictionary = GState.world.free_spot(p["x"], p["y"], 200.0)
+				p["x"] = f["x"]; p["y"] = f["y"]; p["wallT"] = 0.0; p["wps"] = null; p.erase("pe")
 		else:
 			p["wallT"] = 0.0
 		update_ped_ai(p, dt)
@@ -696,10 +710,29 @@ func update_ped(p: Dictionary, dt: float) -> void:
 	p["x"] += (p["svx"] + p["kx"]) * dt; p["y"] += (p["svy"] + p["ky"]) * dt
 	var kd: float = exp(-6.0 * dt)
 	p["kx"] *= kd; p["ky"] *= kd
-	var push: Vector2 = GState.collision.circle_push(p["x"], p["y"], p["r"])
-	p["x"] += push.x; p["y"] += push.y
+	# passos curtos quando é arremessado, para não atravessar parede
+	var is_pl: bool = p["pk"] == "player"; var R: float = MiradorCollision.PED_R
+	if float(p.get("ghost", 0.0)) > 0.0: p["ghost"] -= dt
+	var skip: int = 0 if is_pl else (2 if float(p.get("ghost", 0.0)) > 0.0 else 1)
+	var mvx: float = p["x"] - ox; var mvy: float = p["y"] - oy; var n: int = maxi(1, int(ceil(Vector2(mvx, mvy).length() / R)))
+	var push := Vector2.ZERO
+	p["x"] = ox; p["y"] = oy
+	for _i in range(n):
+		p["x"] += mvx / n; p["y"] += mvy / n
+		var q: Vector2 = GState.collision.circle_push(p["x"], p["y"], R, false, skip)
+		p["x"] += q.x; p["y"] += q.y; push += q
 	if push.x != 0.0 or push.y != 0.0:
+		# tira só a velocidade contra a parede: desliza em vez de grudar
+		var nn: Vector2 = push.normalized(); var vn: float = p["svx"] * nn.x + p["svy"] * nn.y
+		if vn < 0.0: p["svx"] -= vn * nn.x; p["svy"] -= vn * nn.y
+		var kn: float = p["kx"] * nn.x + p["ky"] * nn.y
+		if kn < 0.0: p["kx"] -= kn * nn.x * 1.2; p["ky"] -= kn * nn.y * 1.2
 		p["blocked"] = true; keep_slide(p)
+		# morador preso num objeto da calçada passa por ele depois de um tempo
+		var want: float = Vector2(p["vx"], p["vy"]).length()
+		if not is_pl and want > 4.0 and GMath.dist(p["x"], p["y"], ox, oy) < want * dt * 0.5:
+			p["stickT"] = float(p.get("stickT", 0.0)) + dt
+			if p["stickT"] > 1.4: p["stickT"] = 0.0; p["ghost"] = 2.0
 	else:
 		p["blocked"] = false
 		if p["slideT"] > 0.0: p["slideT"] -= dt

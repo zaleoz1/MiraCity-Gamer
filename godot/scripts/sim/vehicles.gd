@@ -28,7 +28,7 @@ func bail_out(c: Dictionary, flee: bool) -> Variant:
 	var fy: float = sin(c["a"])
 	var ex: float = c["x"] + fy * (c["spec"]["wid"] * 0.5 + 12.0)
 	var ey: float = c["y"] - fx * (c["spec"]["wid"] * 0.5 + 12.0)
-	if GState.world.solid_at(ex, ey):
+	if GState.collision.wall_at(ex, ey):
 		ex = c["x"] - fy * (c["spec"]["wid"] * 0.5 + 12.0)
 		ey = c["y"] + fx * (c["spec"]["wid"] * 0.5 + 12.0)
 	d["car"] = null

@@ -7,6 +7,8 @@ const PH: Dictionary = {
 	"G": 98.0, "GRAV": 150.0, "GRIP": 1.45, "BRAKE": 1.22, "DMAX": 0.98,
 	"K": 95.0, "C": 8.5, "KR": 105.0, "CR": 8.0, "KP": 90.0, "CP": 8.5,
 	"STEP": 1.0 / 120.0, "ACC": 0.7,
+	# só para quem joga: pneu mais firme na curva, menos motor com o volante virado, perda de embalo e puxão do freio de mão
+	"PGRIP": 1.38, "PCUT": 0.75, "PSCRUB": 0.16, "PHB": 3.3,
 }
 const PH_MU: Dictionary = {
 	"compacto": 1.0, "seda": 1.0, "esportivo": 1.12, "muscle": 0.96, "picape": 0.92,
@@ -171,6 +173,10 @@ func car_step(c: Dictionary, P: Dictionary, h: float) -> void:
 	if wheels:
 		var load_f: float = clampf(PH["K"] * pw / PH["GRAV"], 0.0, 1.25)
 		var mu: float = P["mu"] * load_f * float(c.get("sMu", 1.0))
+		var me: bool = has_drv and c["driver"]["pk"] == "player"
+		var grip: float = PH["GRIP"] * (PH["PGRIP"] if me else 1.0)
+		# quanto da aderência a curva já está usando (0 a 1)
+		var use: float = clampf(absf(float(c["aLat"])) / (mu * grip * PH["G"] + 1.0), 0.0, 1.0) if me and not bool(c["hb"]) else 0.0
 		var thr: float = float(c["throttle"]) if has_drv else 0.0
 		var st: float = float(c["steer"]) if has_drv else 0.0
 		var hb_on: bool = bool(c["hb"]) if has_drv else true
@@ -200,7 +206,7 @@ func car_step(c: Dictionary, P: Dictionary, h: float) -> void:
 			if vf < -6.0:
 				aR += PH["BRAKE"] * PH["G"] * mu * minf(1.0, thr * 1.3)
 			elif c["shiftT"] <= 0.0:
-				var d: float = s["acc"] * PH["ACC"] * thr * PH_GPOW[gear - 1] * (1.1 - 0.2 * c["rpm"]) * maxf(0.0, 1.0 - r * r * r * r)
+				var d: float = s["acc"] * PH["ACC"] * thr * PH_GPOW[gear - 1] * (1.1 - 0.2 * c["rpm"]) * maxf(0.0, 1.0 - r * r * r * r) * (1.0 - PH["PCUT"] * use * use)
 				var trac: float = mu * PH["G"] * 1.1 * (1.0 + wt if P["rwd"] else 1.0 - wt)
 				if d > trac:
 					spin = d > trac * 1.15
@@ -216,7 +222,8 @@ func car_step(c: Dictionary, P: Dictionary, h: float) -> void:
 
 		aR += 1.6 + 4.6e-4 * vf * vf + (7.0 if (absf(thr) < 0.05 and has_drv) else 0.0)
 		if hb_on:
-			aR += 0.85 * PH["G"] * mu
+			aR += (0.5 if me and absf(st) > 0.15 else 0.85) * PH["G"] * mu
+		if use > 0.3 and vf > 60.0: aR += PH["PSCRUB"] * absf(float(c["aLat"]))
 		var aS: float = -PH["G"] * sin(gp)
 		if (hb_on or hold) and absf(vf) < 8.0 and absf(aS) < mu * PH["G"]:
 			aS = 0.0
@@ -230,19 +237,25 @@ func car_step(c: Dictionary, P: Dictionary, h: float) -> void:
 		aL = (vf - vf0) / h
 
 		var sp: float = absf(vf)
-		var delta: float = st * PH["DMAX"] / (1.0 + sp / 380.0)
-		var wk: float = vf * tan(delta) / P["Lb"]
-		var latF: float = mu * PH["GRIP"] * PH["G"] * (1.0 - wt)
+		var latF: float = mu * grip * PH["G"] * (1.0 - wt)
+		var dm: float = PH["DMAX"] / (1.0 + sp / 380.0)
+		if me and sp > 1.0:
+			# no fim do curso a roda está no ponto de maior aderência, não além dele; contra-esterço ganha curso extra
+			var sl: float = minf(0.6, atan2(absf(vl), sp)) if st * vl > 0.0 else 0.0
+			dm = minf(dm, atan(1.12 * latF * P["Lb"] / (sp * sp)) + sl)
+		var wk: float = vf * tan(st * dm) / P["Lb"]
 		if absf(wk) * sp > latF:
 			wk = signf(wk) * latF / maxf(sp, 1.0)
 		var slide: float = clampf((absf(vl) - 25.0) / 110.0, 0.0, 1.0)
-		var latR: float = mu * PH["GRIP"] * PH["G"] * (1.0 + wt) * (0.42 if hb_on else (0.68 if (spin and P["rwd"]) else 1.0))
+		var latR: float = mu * grip * PH["G"] * (1.0 + wt) * (0.42 if hb_on else (0.68 if (spin and P["rwd"]) else 1.0))
 		var lat: float = (latF + latR) * 0.5
-		var ya: float = lat * P["Lb"] * 1.05 / P["k2y"]
-		var kY: float = 2.6 if hb_on else 10.5 * (1.0 - 0.55 * slide)
+		var hb_turn: bool = me and hb_on and absf(st) > 0.15
+		if hb_turn and sp > 40.0: wk = st * signf(vf) * PH["PHB"] * minf(1.0, sp / 60.0) # cavalo de pau: a traseira solta e gira
+		var ya: float = lat * P["Lb"] * (2.6 if me and hb_on else 1.05) / P["k2y"]
+		var kY: float = (8.0 if hb_turn else 2.6) if hb_on else 10.5 * (1.0 - 0.55 * slide)
 		var dav: float = clampf((wk - c["av"]) * (1.0 - exp(-kY * h)), -ya * h, ya * h)
 		c["av"] += dav
-		if hb_on and sp > 40.0:
+		if hb_on and sp > 40.0 and not me:
 			c["av"] += st * signf(vf) * 2.6 * h * minf(1.2, sp / 160.0)
 		if spin and P["rwd"] and absf(st) > 0.2 and sp > 30.0:
 			c["av"] += st * 1.7 * h
@@ -358,10 +371,16 @@ func car_world_collide(c: Dictionary, P: Dictionary) -> void:
 	var pvx: float = c["vx"]
 	var pvy: float = c["vy"]
 	var coll: Variant = GState.collision
+	# motorista da IA que se enrosca num objeto da calçada consegue sair dele
+	var skip: int = 0
+	if c["driver"] != null and c["driver"]["pk"] != "player":
+		var slow: bool = Vector2(pvx, pvy).length() < 6.0 and absf(float(c["throttle"])) > 0.2
+		c["stickT"] = maxf(0.0, float(c.get("stickT", 0.0)) + (1.0 / 60.0 if slow else -1.0 / 60.0))
+		if c["stickT"] > 1.2: skip = 2
 	for sg in [1.0, -1.0]:
 		var ox: float = fx * off * sg
 		var oy: float = fy * off * sg
-		var push: Vector2 = coll.circle_push(c["x"] + ox, c["y"] + oy, r)
+		var push: Vector2 = coll.circle_push(c["x"] + ox, c["y"] + oy, r, false, skip)
 		if push.x != 0.0 or push.y != 0.0:
 			c["x"] += push.x; c["y"] += push.y
 			var d: float = push.length()

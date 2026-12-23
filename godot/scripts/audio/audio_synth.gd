@@ -548,6 +548,12 @@ func _get_sfx(name: String) -> AudioStreamWAV:
 	var buf := PackedFloat32Array()
 	buf.resize(int(dur_s * float(SR)))
 	match name:
+		"magOut":
+			_mix_noise(buf, 0.0, 0.05, 1900.0, "bandpass", 0.35)
+			_mix_noise(buf, 0.09, 0.07, 900.0, "bandpass", 0.3)
+		"magIn":
+			_mix_noise(buf, 0.0, 0.06, 1100.0, "bandpass", 0.45)
+			_mix_noise(buf, 0.12, 0.05, 2600.0, "bandpass", 0.4)
 		"pistol":
 			_mix_noise(buf, 0.0, 0.16, 1800.0, "lowpass", 0.7)
 			_mix_tone(buf, 0.0, 160.0, 0.08, "square", 0.15, 60.0)

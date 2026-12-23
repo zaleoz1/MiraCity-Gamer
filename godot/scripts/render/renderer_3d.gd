@@ -41,6 +41,7 @@ var ec_x: int = -99
 var ec_y: int = -99
 var ec_done: bool = false
 
+var city: Node3D = preload("res://scripts/render/city.gd").new() # prédios e objetos do DeCarlo Boyz
 var lamps: Array = []
 var lamp_pl: Array = []
 var hl_spot: SpotLight3D = null
@@ -120,8 +121,13 @@ func init_3d(vignette_layer: CanvasLayer) -> void:
 	env.sdfgi_use_occlusion = true
 	env.sdfgi_read_sky_light = true
 	env.sdfgi_bounce_feedback = 0.55
-	env.sdfgi_cascades = 4
-	env.sdfgi_min_cell_size = 2.0
+	# células maiores e meia resolução: mesma aparência, sem engasgar ao dirigir
+	env.sdfgi_cascades = 3
+	env.sdfgi_min_cell_size = 5.0
+	RenderingServer.gi_set_use_half_resolution(true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED # o TAA já suaviza as bordas
+	RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_LOW, true, 0.5, 2, 50.0, 300.0)
 	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
 	env.sdfgi_energy = 0.85
 	env.sdfgi_normal_bias = 1.4
@@ -144,7 +150,7 @@ func init_3d(vignette_layer: CanvasLayer) -> void:
 	env.ssao_power = 1.6
 	env.ssao_detail = 0.6
 	env.ssao_horizon = 0.06
-	env.ssil_enabled = Q["post"]
+	env.ssil_enabled = false # custava 5 ms por quadro e a luz indireta do SDFGI já faz esse papel
 	env.ssil_radius = 18.0
 	env.ssil_intensity = 0.40
 	env.ssil_normal_rejection = 1.0
@@ -235,7 +241,11 @@ func init_3d(vignette_layer: CanvasLayer) -> void:
 	add_child(ocean_mesh)
 
 	_prep_chunk_index()
+	add_child(city)
+	var city_on: bool = city.setup()
 	_init_trees_3d()
+	if city_on:
+		city.init_trees(tr3_list, GState.world); city.init_signals(GState.world)
 	GState.grass.init_grass(self)
 	lamps.clear()
 	_build_water()
@@ -243,7 +253,12 @@ func init_3d(vignette_layer: CanvasLayer) -> void:
 	_build_props()
 	for o in GState.world.decor:
 		if o["type"] == "lamp":
-			lamps.append({"x": o["x"], "y": o["y"]})
+			var lp := {"x": o["x"], "y": o["y"], "h": 45.5}
+			if city_on: # poste com braço: a luz fica sobre a pista
+				var rd: Variant = GState.world.nearest_road(o["x"], o["y"], 300.0)
+				var dv := Vector2(rd["x"] - o["x"], rd["y"] - o["y"]).normalized() if rd != null else Vector2.RIGHT
+				lp["x"] += dv.x * 26.0; lp["y"] += dv.y * 26.0; lp["h"] = 83.0
+			lamps.append(lp)
 	_build_lights_3d()
 	_build_signs()
 	_build_vending_machines()
@@ -252,7 +267,6 @@ func init_3d(vignette_layer: CanvasLayer) -> void:
 	_init_overlays()
 	_init_bullets_and_particles()
 	_init_markers()
-	CAM["ready"] = true
 
 func _prep_chunk_index() -> void:
 	chunk_idx.clear()
@@ -285,10 +299,8 @@ func _prep_chunk_index() -> void:
 		for q in p["pts"]: P.append([float(q[0]), float(q[1])])
 		p["P"] = P; span.call(P, 30.0, "paths", p)
 	for B in wrld.BRIDGES:
-		var P: Array = []; var H: Array = []; var Gn: Array = []
-		for p in B["pts"]:
-			P.append([p[0], p[1]]); H.append(p[2]); Gn.append(wrld.ground_h(p[0], p[1]))
-		span.call(P, B["w"] * 0.5 + 48.0, "bridges", {"P": P, "w": B["w"], "H": H, "G": Gn})
+		var P: Array = B["pts"].slice(3, -3)
+		if P.size() > 1: span.call(P, B["w"] * 0.5 + 48.0, "bridges", {"P": P, "w": B["w"]})
 	for o in wrld.decor:
 		add_i.call(int(floor(o["x"] / CHP)) * 1000 + int(floor(o["y"] / CHP)), "decor", o)
 	for b in wrld.buildings:
@@ -386,9 +398,11 @@ func _build_chunk(cx: int, cy: int) -> void:
 		var gf: Dictionary = mb.gb_new()
 		var g_pole: Dictionary = mb.gb_new()
 		var g_palm: Dictionary = mb.gb_new()
-		for b in L["bld"]: mb.add_building_3d(g, gr, gf, b)
+		for b in L["bld"]:
+			if not city.ready_ok or b["kind"] == "container": mb.add_building_3d(g, gr, gf, b)
 		for o in L["decor"]:
 			var ot: String = str(o["type"])
+			if city.ready_ok and (ot == "lamp" or ot == "tlight"): continue
 			if ot == "lamp" or ot == "tlight":
 				mb.add_tree_3d(g_pole, o, trees_3d_on)
 			elif ot == "palm":
@@ -408,11 +422,12 @@ func _build_chunk(cx: int, cy: int) -> void:
 		# fios de postes
 		var W := PackedVector3Array()
 		var wrld: Variant = GState.world
+		var wire_h: float = 80.0 if city.ready_ok else 44.0
 		for o in L["decor"]:
 			if o["type"] != "lamp" or o.get("next", null) == null: continue
 			var a: Dictionary = o; var b: Dictionary = o["next"]
-			var ha: float = wrld.ground_h(a["x"], a["y"]) + 44.0
-			var hb: float = wrld.ground_h(b["x"], b["y"]) + 44.0
+			var ha: float = wrld.surf_h(a["x"], a["y"]) + wire_h
+			var hb: float = wrld.surf_h(b["x"], b["y"]) + wire_h
 			var px: float = a["x"]; var py: float = a["y"]; var ph: float = ha
 			for k in range(1, 7):
 				var t: float = float(k) / 6.0
@@ -460,6 +475,8 @@ func ensure_chunks(force: bool) -> void:
 			_chunk_cache[k] = ch
 			g_chunks.erase(k)
 	# Só destrói chunks em cache se exceder 49 quarteirões guardados
+	if force:
+		while city.pump(g_chunks, _chunk_cache, CAM["fx"], CAM["fz"], gfx_level(), true) > 0: OS.delay_msec(1)
 	while _chunk_cache.size() > 49:
 		var far_k: int = -1; var far_d: int = -1
 		for k in _chunk_cache.keys():
@@ -469,6 +486,11 @@ func ensure_chunks(force: bool) -> void:
 		if far_k == -1: break
 		_chunk_cache[far_k]["node"].queue_free()
 		_chunk_cache.erase(far_k)
+
+## um passo da preparação do bairro inicial; devolve quanto falta
+func warm() -> int:
+	ensure_chunks(false); ground_pump()
+	return city.pump(g_chunks, _chunk_cache, CAM["fx"], CAM["fz"], gfx_level()) + (0 if ec_done else 1)
 
 func ground_pump() -> void:
 	var gd: Variant = GState.ground_draw
@@ -539,17 +561,19 @@ func _build_water() -> void:
 
 func _build_bridge_meshes() -> void:
 	var mb: Variant = GState.mesh_builder; var wrld: Variant = GState.world
-	var gc: Dictionary = mb.gb_new(); var ga: Dictionary = mb.gb_new()
+	var gc: Dictionary = mb.gb_new(); var gas: Array = [mb.gb_new(), mb.gb_new()]
 	var gs: Dictionary = mb.gb_new(); var gm: Dictionary = mb.gb_new()
 	var W: Color = mb.c3("#ffffff"); var C2: Color = mb.c3("#d9d6d0"); var C3: Color = mb.c3("#b9b5ae")
-	var MET: Color = mb.c3("#7f878f"); var POST: Color = mb.c3("#e4e0d8"); var LMP: Color = mb.c3("#3a3f46"); var GLOW: Color = mb.c3("#fff2c0")
-	var DECK: float = 14.0; var SW: float = 16.0; var CURB: float = 3.2; var PAR: float = 9.0
+	var MET: Color = mb.c3("#7f878f"); var POST: Color = mb.c3("#e4e0d8")
+	var DECK: float = MiradorWorld.DECK_T; var SW: float = MiradorWorld.WALK_W; var CURB: float = MiradorWorld.CURB_H; var PAR: float = 9.0
 
-	var obox: Callable = func(g: Dictionary, a: Array, b: Array, o0: float, o1: float, h0: float, h1: float, col: Color) -> void:
+	var obox: Callable = func(g: Dictionary, a: Array, b: Array, o0: float, o1: float, h0: float, h1: float, col: Color, na: Vector2, nb: Vector2) -> void:
 		var dx: float = b[0] - a[0]; var dy: float = b[1] - a[1]
 		var l: float = sqrt(dx * dx + dy * dy); if l == 0.0: l = 1.0
 		var nx: float = -dy / l; var ny: float = dx / l
-		var Pv: Callable = func(p: Array, o: float, h: float) -> Vector3: return Vector3(p[0] + nx * o, p[2] + h, p[1] + ny * o)
+		var Pv: Callable = func(p: Array, o: float, h: float) -> Vector3:
+			var nn: Vector2 = na if is_same(p, a) else nb
+			return Vector3(p[0] + nn.x * o, p[2] + h, p[1] + nn.y * o)
 		var L: float = l / 40.0; var Hh: float = (h1 - h0) / 40.0; var Wd: float = absf(o1 - o0) / 40.0
 		var m := Vector3((a[0] + b[0]) * 0.5 + nx * (o0 + o1) * 0.5, (a[2] + b[2]) * 0.5 + (h0 + h1) * 0.5, (a[1] + b[1]) * 0.5 + ny * (o0 + o1) * 0.5)
 		mb.gb_out(g, [Pv.call(a, o0, h1), Pv.call(a, o1, h1), Pv.call(b, o1, h1), Pv.call(b, o0, h1)], col, [0.0, 0.0, Wd, 0.0, Wd, L, 0.0, L], m)
@@ -570,7 +594,14 @@ func _build_bridge_meshes() -> void:
 
 	for B in wrld.BRIDGES:
 		var P: Array = B["pts"]; var hw: float = B["w"] * 0.5; var ho: float = hw + SW
-		var acc: float = 0.0; var next_pier: float = 60.0; var next_lamp: float = 40.0; var lamp_side: float = 1.0
+		var acc: float = 0.0; var next_pier: float = 60.0
+		var ga: Dictionary = gas[1 if int(wrld.RG["edges"][B["e"]]["s"]) == 1 else 0]
+		# normal de cada ponto (média dos dois trechos): as peças vizinhas se encontram sem fresta nas curvas
+		var N: Array = []
+		for i in range(P.size()):
+			var pa: Array = P[maxi(0, i - 1)]; var pb: Array = P[mini(P.size() - 1, i + 1)]
+			var pl: float = maxf(GMath.dist(pa[0], pa[1], pb[0], pb[1]), 1e-6)
+			N.append(Vector2(-(pb[1] - pa[1]) / pl, (pb[0] - pa[0]) / pl))
 		var total: float = 0.0
 		for i in range(1, P.size()): total += GMath.dist(P[i][0], P[i][1], P[i - 1][0], P[i - 1][1])
 		for i in range(1, P.size()):
@@ -578,29 +609,45 @@ func _build_bridge_meshes() -> void:
 			var dx: float = b[0] - a[0]; var dy: float = b[1] - a[1]
 			var l: float = sqrt(dx * dx + dy * dy); if l == 0.0: l = 1.0
 			dx /= l; dy /= l; var nx: float = -dy; var ny: float = dx
-			var Qp: Callable = func(p: Array, o: float, h: float) -> Vector3: return Vector3(p[0] + nx * o, p[2] + h, p[1] + ny * o)
-			var v0: float = acc / 50.0; var v1: float = (acc + l) / 50.0
+			var Na: Vector2 = N[i - 1]; var Nb: Vector2 = N[i]
+			var op: Array = B["open"][i - 1]
+			var Qp: Callable = func(p: Array, o: float, h: float) -> Vector3:
+				var nn: Vector2 = Na if is_same(p, a) else Nb
+				return Vector3(p[0] + nn.x * o, p[2] + h, p[1] + nn.y * o)
+			var v0: float = acc / 102.0; var v1: float = (acc + l) / 102.0
 			var mid := Vector3((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, (a[1] + b[1]) * 0.5)
 			mb.gb_out(ga, [Qp.call(a, hw + 3.0, 1.2), Qp.call(a, -hw - 3.0, 1.2), Qp.call(b, -hw - 3.0, 1.2), Qp.call(b, hw + 3.0, 1.2)], W, [1.0, v0, 0.0, v0, 0.0, v1, 1.0, v1], mid + Vector3(0, -60, 0))
 			for sd in [1.0, -1.0]:
 				var o1: float = sd * hw; var o2: float = sd * ho; var oc: float = sd * (ho + 2.0)
+				var si: int = 0 if sd > 0.0 else 1
+				if op[si]: # boca de rua: piso no nível da pista, sem mureta
+					mb.gb_out(gs, [Qp.call(a, o1, 1.15), Qp.call(a, oc, 1.15), Qp.call(b, oc, 1.15), Qp.call(b, o1, 1.15)], W, [0.0, acc / 30.0, SW / 30.0, acc / 30.0, SW / 30.0, (acc + l) / 30.0, 0.0, (acc + l) / 30.0], mid + Vector3(0, -60, 0))
+					mb.gb_out(gc, [Qp.call(a, oc, -DECK), Qp.call(b, oc, -DECK), Qp.call(b, oc, 1.15), Qp.call(a, oc, 1.15)], C2, [0.0, 0.0, l / 40.0, 0.0, l / 40.0, 0.23, 0.0, 0.23], mid + Vector3(-nx * sd * 60.0, 0, -ny * sd * 60.0))
+					continue
+				# fecha as pontas da calçada e da mureta
+				for cp in [[a, i == 1 or B["open"][maxi(0, i - 2)][si], 1.0], [b, i == P.size() - 1 or B["open"][mini(i, P.size() - 2)][si], -1.0]]:
+					if not cp[1]: continue
+					var cm: Vector3 = mid + Vector3(dx * cp[2] * l, 0, dy * cp[2] * l)
+					mb.gb_out(gc, [Qp.call(cp[0], o1, -3.0), Qp.call(cp[0], oc, -3.0), Qp.call(cp[0], oc, CURB), Qp.call(cp[0], o1, CURB)], C3, [0.0, 0.0, 0.45, 0.0, 0.45, 0.15, 0.0, 0.15], cm)
+					mb.gb_out(gc, [Qp.call(cp[0], o2, CURB), Qp.call(cp[0], oc, CURB), Qp.call(cp[0], oc, CURB + PAR * 0.45), Qp.call(cp[0], o2, CURB + PAR * 0.45)], C2, null, cm)
 				mb.gb_out(gs, [Qp.call(a, o1, CURB), Qp.call(a, o2, CURB), Qp.call(b, o2, CURB), Qp.call(b, o1, CURB)], W, [0.0, acc / 30.0, SW / 30.0, acc / 30.0, SW / 30.0, (acc + l) / 30.0, 0.0, (acc + l) / 30.0], mid + Vector3(0, -60, 0))
-				mb.gb_out(gc, [Qp.call(a, o1, 0.6), Qp.call(b, o1, 0.6), Qp.call(b, o1, CURB), Qp.call(a, o1, CURB)], C3, [0.0, 0.0, l / 40.0, 0.0, l / 40.0, 0.08, 0.0, 0.08], mid + Vector3(-nx * sd * 60.0, 0, -ny * sd * 60.0))
+				mb.gb_out(gc, [Qp.call(a, o1, 0.6), Qp.call(b, o1, 0.6), Qp.call(b, o1, CURB), Qp.call(a, o1, CURB)], C3, [0.0, 0.0, l / 40.0, 0.0, l / 40.0, 0.08, 0.0, 0.08], mid + Vector3(nx * sd * 200.0, 0, ny * sd * 200.0)) # meio-fio voltado para a pista
 				mb.gb_out(gc, [Qp.call(a, oc, -DECK), Qp.call(b, oc, -DECK), Qp.call(b, oc, CURB + PAR * 0.45), Qp.call(a, oc, CURB + PAR * 0.45)], C2, [0.0, 0.0, l / 40.0, 0.0, l / 40.0, (DECK + CURB + PAR * 0.45) / 40.0, 0.0, (DECK + CURB + PAR * 0.45) / 40.0], mid + Vector3(-nx * sd * 60.0, 0, -ny * sd * 60.0))
-				obox.call(gc, a, b, sd * ho, sd * (ho + 2.0), CURB, CURB + PAR * 0.45, C2)
-				obox.call(gm, a, b, sd * (ho + 0.4), sd * (ho + 1.6), CURB + PAR + 1.6, CURB + PAR + 2.8, MET)
-				obox.call(gm, a, b, sd * (ho + 0.6), sd * (ho + 1.4), CURB + PAR * 0.75, CURB + PAR * 0.75 + 0.9, MET)
+				obox.call(gc, a, b, sd * ho, sd * (ho + 2.0), CURB, CURB + PAR * 0.45, C2, Na, Nb)
+				obox.call(gm, a, b, sd * (ho + 0.4), sd * (ho + 1.6), CURB + PAR + 1.6, CURB + PAR + 2.8, MET, Na, Nb)
+				obox.call(gm, a, b, sd * (ho + 0.6), sd * (ho + 1.4), CURB + PAR * 0.75, CURB + PAR * 0.75 + 0.9, MET, Na, Nb)
 			mb.gb_out(gc, [Qp.call(a, ho + 2.0, -DECK), Qp.call(b, ho + 2.0, -DECK), Qp.call(b, -ho - 2.0, -DECK), Qp.call(a, -ho - 2.0, -DECK)], C3, [0.0, v0, 2.0, v0, 2.0, v1, 0.0, v1], mid + Vector3(0, 60, 0))
 			var s_p: float = ceil(acc / 22.0) * 22.0 - acc
 			while s_p < l:
 				var x: float = a[0] + dx * s_p; var z: float = a[1] + dy * s_p; var y: float = a[2] + (b[2] - a[2]) * s_p / l
 				for sd in [1.0, -1.0]:
+					if op[0 if sd > 0.0 else 1]: continue
 					pillar.call(gc, x + nx * sd * (ho + 1.0), z + ny * sd * (ho + 1.0), y + CURB, y + CURB + PAR + 1.8, 1.3, 1.3, atan2(dy, dx), POST)
 				s_p += 22.0
 			while next_pier < acc + l:
 				var s: float = next_pier - acc
 				var x: float = a[0] + dx * s; var z: float = a[1] + dy * s; var y: float = a[2] + (b[2] - a[2]) * s / l
-				if next_pier > 40.0 and next_pier < total - 40.0:
+				if total > 230.0 and next_pier > 40.0 and next_pier < total - 40.0:
 					var gy: float = wrld.ground_h(x, z)
 					if y - DECK - gy > 12.0:
 						var ang: float = atan2(dy, dx)
@@ -608,46 +655,31 @@ func _build_bridge_meshes() -> void:
 						for sd in [1.0, -1.0]:
 							pillar.call(gc, x + nx * sd * hw * 0.55, z + ny * sd * hw * 0.55, gy - 8.0, y - DECK - 6.0, 3.6, 3.6, ang, C3)
 				next_pier += 95.0
-			while next_lamp < acc + l:
-				var s: float = next_lamp - acc
-				var x: float = a[0] + dx * s; var z: float = a[1] + dy * s; var y: float = a[2] + (b[2] - a[2]) * s / l
-				var sd: float = lamp_side
-				var px: float = x + nx * sd * (ho - 3.0); var pz: float = z + ny * sd * (ho - 3.0)
-				pillar.call(gm, px, pz, y + CURB, y + CURB + 44.0, 0.9, 0.9, 0.0, LMP)
-				obox.call(gm, [px, pz, y + CURB + 43.0], [px - nx * sd * 9.0, pz - ny * sd * 9.0, y + CURB + 43.0], -0.5, 0.5, 0.0, 1.2, LMP)
-				pillar.call(gm, px - nx * sd * 9.0, pz - ny * sd * 9.0, y + CURB + 40.5, y + CURB + 43.0, 2.2, 1.4, atan2(dy, dx), GLOW)
-				lamps.append({"x": px - nx * sd * 9.0, "y": pz - ny * sd * 9.0})
-				lamp_side = -lamp_side; next_lamp += 120.0
 			acc += l
 
 	if gc["p"].is_empty(): return
-	var img_a: Image = Image.create_empty(128, 256, false, Image.FORMAT_RGBA8)
-	var asf: Image = GData.tex_images.get("asfalto", null)
-	if asf != null:
-		var a2: Image = asf.duplicate(); a2.convert(Image.FORMAT_RGBA8)
-		var aw: int = a2.get_width(); var ah: int = a2.get_height()
-		var yy: int = 0
-		while yy < 256:
-			var xx: int = 0
-			while xx < 128:
-				img_a.blit_rect(a2, Rect2i(0, 0, mini(aw, 128 - xx), mini(ah, 256 - yy)), Vector2i(xx, yy))
-				xx += aw
-			yy += ah
-	else:
-		img_a.fill(Color("#3e4147"))
-	img_a.fill_rect(Rect2i(60, 0, 4, 110), Color("#f2c94c"))
-	img_a.fill_rect(Rect2i(66, 0, 4, 110), Color("#f2c94c"))
-	img_a.fill_rect(Rect2i(4, 0, 4, 256), Color(1, 1, 1, 0.85))
-	img_a.fill_rect(Rect2i(120, 0, 4, 256), Color(1, 1, 1, 0.85))
-	img_a.generate_mipmaps()
-	var atex: ImageTexture = ImageTexture.create_from_image(img_a)
+	# mesmo piso da rua que passa pela ponte: asfalto com faixas ou paralelepípedo liso
+	var floor_tex: Callable = func(img: String, back: String, lines: bool) -> ImageTexture:
+		var im: Image = Image.create_empty(512, 512, false, Image.FORMAT_RGBA8)
+		im.fill(Color(back))
+		var src: Image = GData.tex_images.get(img, null)
+		if src != null:
+			var s2: Image = src.duplicate(); s2.convert(Image.FORMAT_RGBA8); s2.resize(256, 256, Image.INTERPOLATE_LANCZOS)
+			for q in [Vector2i(0, 0), Vector2i(256, 0), Vector2i(0, 256), Vector2i(256, 256)]: im.blit_rect(s2, Rect2i(0, 0, 256, 256), q)
+		if lines:
+			var paint := Image.create_empty(18, 512, false, Image.FORMAT_RGBA8); paint.fill(Color(1, 1, 1, 0.8))
+			im.blend_rect(paint, Rect2i(0, 0, 18, 230), Vector2i(247, 130))
+			im.blend_rect(paint, Rect2i(0, 0, 13, 512), Vector2i(40, 0))
+			im.blend_rect(paint, Rect2i(0, 0, 13, 512), Vector2i(459, 0))
+		im.generate_mipmaps()
+		return ImageTexture.create_from_image(im)
 
 	var mc := StandardMaterial3D.new(); mc.vertex_color_use_as_albedo = true; mc.vertex_color_is_srgb = false; mc.albedo_texture = GData.get_tex("concreto", true); mc.roughness = 1.0; mc.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var mc_n: ImageTexture = GData.get_normal_tex("concreto", 1.8)
 	if mc_n != null: mc.normal_enabled = true; mc.normal_texture = mc_n; mc.normal_scale = 0.9
 	var mc_r: ImageTexture = GData.get_roughness_tex("concreto", 0.68, 0.96, true)
 	if mc_r != null: mc.roughness_texture = mc_r; mc.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
-	var ma := StandardMaterial3D.new(); ma.vertex_color_use_as_albedo = true; ma.vertex_color_is_srgb = false; ma.albedo_texture = atex; ma.cull_mode = BaseMaterial3D.CULL_DISABLED; ma.roughness = 1.0; ma.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var ma := StandardMaterial3D.new(); ma.vertex_color_use_as_albedo = true; ma.vertex_color_is_srgb = false; ma.albedo_texture = floor_tex.call("asfalto", "#3e4147", true); ma.cull_mode = BaseMaterial3D.CULL_DISABLED; ma.roughness = 1.0; ma.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var ma_n: ImageTexture = GData.get_normal_tex("asfalto", 1.6)
 	if ma_n != null: ma.normal_enabled = true; ma.normal_texture = ma_n; ma.normal_scale = 0.75
 	var ma_r: ImageTexture = GData.get_roughness_tex("asfalto", 0.56, 0.86, true)
@@ -657,7 +689,12 @@ func _build_bridge_meshes() -> void:
 	if ms_n != null: ms.normal_enabled = true; ms.normal_texture = ms_n; ms.normal_scale = 0.95
 	var ms_r: ImageTexture = GData.get_roughness_tex("calcada", 0.64, 0.94, true)
 	if ms_r != null: ms.roughness_texture = ms_r; ms.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
-	for pair in [[gc, mc, true], [ga, ma, false], [gs, ms, true], [gm, mb.vc_mat, true]]:
+	var mp: StandardMaterial3D = ma.duplicate()
+	mp.albedo_texture = floor_tex.call("paralelepipedo", "#8e8a83", false)
+	var mp_n: ImageTexture = GData.get_normal_tex("paralelepipedo", 1.8)
+	if mp_n != null: mp.normal_enabled = true; mp.normal_texture = mp_n
+	mp.roughness_texture = null
+	for pair in [[gc, mc, true], [gas[0], ma, false], [gas[1], mp, false], [gs, ms, true], [gm, mb.vc_mat, true]]:
 		if pair[0]["p"].is_empty(): continue
 		var mi := MeshInstance3D.new(); mi.mesh = mb.gb_geo(pair[0]); mi.material_override = pair[1]
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if pair[2] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -736,6 +773,7 @@ func _build_lights_3d() -> void:
 			m.emission_enabled = true; m.emission = Color(pair[1]); m.emission_energy_multiplier = float(pair[2])
 		tl_mats[pair[0]] = m
 	var wrld: Variant = GState.world
+	if city.ready_ok: return
 	for o in wrld.RG["tlights"]:
 		var mi := MeshInstance3D.new(); mi.mesh = sph; mi.material_override = tl_mats["red"]
 		mi.position = Vector3(o["x"], wrld.ground_h(o["x"], o["y"]) + 50.0, o["y"])
@@ -745,6 +783,7 @@ func _build_lights_3d() -> void:
 
 func _sync_lights() -> void:
 	var fx: float = CAM["fx"]; var fz: float = CAM["fz"]; var wrld: Variant = GState.world
+	if city.ready_ok: city.sync_signals(wrld, fx, fz); return
 	for o in wrld.RG["tlights"]:
 		var m: MeshInstance3D = o.get("mesh", null)
 		if m == null: continue
@@ -795,7 +834,7 @@ func _init_night_lights() -> void:
 	hl_spot = SpotLight3D.new(); hl_spot.light_color = Color("#fff3cf"); hl_spot.spot_range = 260.0
 	hl_spot.spot_angle = 27.0; hl_spot.spot_attenuation = 1.5; hl_spot.shadow_enabled = false; hl_spot.visible = false
 	add_child(hl_spot)
-	if lamps.is_empty(): return
+	if lamps.is_empty() or city.ready_ok: return
 	var sph := SphereMesh.new(); sph.radius = 3.0; sph.height = 6.0; sph.radial_segments = 10; sph.rings = 8
 	var mat := StandardMaterial3D.new(); mat.albedo_color = Color(1.0, 0.92, 0.72, 0.94); mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.emission_enabled = true; mat.emission = Color("#ffe09e"); mat.emission_energy_multiplier = 3.2
@@ -804,7 +843,7 @@ func _init_night_lights() -> void:
 	var wrld: Variant = GState.world
 	for i in range(lamps.size()):
 		var l: Dictionary = lamps[i]
-		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(l["x"], wrld.ground_h(l["x"], l["y"]) + 47.4, l["y"])))
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(l["x"], wrld.surf_h(l["x"], l["y"]) + float(l["h"]) + 1.9, l["y"])))
 	lamp_glow_mm = MultiMeshInstance3D.new(); lamp_glow_mm.multimesh = mm; lamp_glow_mm.material_override = mat
 	lamp_glow_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; lamp_glow_mm.gi_mode = GeometryInstance3D.GI_MODE_DISABLED; lamp_glow_mm.visible = false
 	add_child(lamp_glow_mm)
@@ -832,7 +871,7 @@ func _sync_night_lights() -> void:
 			var p: OmniLight3D = lamp_pl[i]; var j: int = best[i]
 			if j < 0: p.visible = false; continue
 			var l: Dictionary = lamps[j]; p.visible = true; p.light_energy = (0.45 + 0.35 * n) * 5.8
-			p.position = Vector3(l["x"], wrld.ground_h(l["x"], l["y"]) + 45.5, l["y"])
+			p.position = Vector3(l["x"], wrld.surf_h(l["x"], l["y"]) + float(l["h"]) - 3.0, l["y"])
 	# Farol dianteiro do protagonista posicionado À FRENTE do para-choque (não dentro do carro)
 	var c: Variant = GState.G["player"]["car"]
 	if c != null and car_hl_on(c, n):
@@ -917,6 +956,8 @@ func _update_trees_3d(dt: float) -> void:
 	var gz0: int = int(floor((fz - 1750.0) / 600.0)); var gz1: int = int(floor((fz + 1750.0) / 600.0))
 	var nn: int = 0; var nf: int = 0
 	var dn: int = 0; var df: int = 0
+	var RC: float = 0.0
+	if city.ready_ok: city.update_trees(fx, fz, gfx_level()); RC = 1000.0 * 1000.0; R0 = 0.0
 	for gz in range(gz0, gz1 + 1):
 		for gx in range(gx0, gx1 + 1):
 			var cell: Variant = tr3_grid.get(gx * 10000 + gz, null)
@@ -927,7 +968,8 @@ func _update_trees_3d(dt: float) -> void:
 			while i < sz:
 				var dx: float = arr[i + 3] - fx; var dz: float = arr[i + 11] - fz
 				var d: float = dx * dx + dz * dz
-				if d < R0 and nn < 400:
+				if d < RC: pass
+				elif d < R0 and nn < 400:
 					for k in range(12): _tr3_buf_n[dn + k] = arr[i + k]
 					dn += 12; nn += 1
 				elif d < R1 and nf < 7000:
@@ -1099,7 +1141,7 @@ func update_camera_3(dt: float) -> void:
 	var G: Dictionary = GState.G
 	var pl: Dictionary = G["player"]
 	var f: Dictionary = pl["car"] if pl["car"] != null else pl
-	CAM["lookT"] -= dt
+	CAM["lookT"] -= dt; CAM["mouseT"] = float(CAM.get("mouseT", 0.0)) - dt
 	if CAM.get("focus", null) != null and not _focus_valid(CAM["focus"]):
 		CAM["focus"] = null; CAM["focusName"] = ""
 	var foc: Variant = CAM.get("focus", null)
@@ -1112,6 +1154,9 @@ func update_camera_3(dt: float) -> void:
 	var w_cur: Dictionary = GState.WEAPONS.get(str(pl["weapon"]), {})
 	var is_scope: bool = is_aiming and str(w_cur.get("scope", "")) == "sniper"
 	var dist_v: float; var height: float; var look: float; var fov: float
+	if not is_aiming and cmode <= 1 and foc == null:
+		_cam_arm(dt, pl, aspect, cmode); return
+	CAM["arm_on"] = false
 	if pl["car"] != null:
 		var c: Dictionary = pl["car"]; var sp: float = c["speed"]
 		if CAM["lookT"] <= 0.0 and foc == null:
@@ -1176,12 +1221,10 @@ func update_camera_3(dt: float) -> void:
 		# Mira sobre o ombro direito (over-the-shoulder)
 		var rx_s: float = -sy * 8.2; var rz_s: float = cy * 8.2
 		var hd_a: float = dist_v * cos(clampf(pitch_use, -0.35, 0.55))
-		var dd_a: float = hd_a
-		var t_a: float = 8.0
-		while t_a <= hd_a:
-			if wrld.tile_at(fx + rx_s - cy * t_a, fz + rz_s - sy * t_a) == GMath.TB:
-				dd_a = maxf(10.0, t_a - 6.0); break
-			t_a += 6.0
+		var eye := Vector3(fx, base_h + 17.5, fz)
+		var sf: float = GState.collision.cam_sweep(eye, eye + Vector3(rx_s, 0.0, rz_s))
+		rx_s *= sf; rz_s *= sf; eye += Vector3(rx_s, 0.0, rz_s)
+		var dd_a: float = maxf(6.0, hd_a * GState.collision.cam_sweep(eye, eye - Vector3(cy * hd_a, -sin(pitch_use) * hd_a * 0.75, sy * hd_a)))
 		tx = fx + rx_s - cy * dd_a
 		tz = fz + rz_s - sy * dd_a
 		ty = base_h + 17.5 + sin(pitch_use) * dd_a * 0.75
@@ -1191,12 +1234,8 @@ func update_camera_3(dt: float) -> void:
 	else:
 		var hd: float = dist_v * cos(pitch_use) * 1.05
 		var vd: float = height * 0.3 + dist_v * sin(pitch_use) * 1.25
-		var dd: float = hd
-		var t_s: float = 10.0
-		while t_s <= hd:
-			if wrld.tile_at(fx - cy * t_s, fz - sy * t_s) == GMath.TB:
-				dd = maxf(14.0, t_s - 10.0); break
-			t_s += 8.0
+		var eye := Vector3(fx, fy + 6.0, fz)
+		var dd: float = hd if cmode == 3 else maxf(14.0, hd * GState.collision.cam_sweep(eye, eye + Vector3(-cy * hd, maxf(vd - 2.0, 4.0), -sy * hd)))
 		tx = fx - cy * dd; tz = fz - sy * dd
 		ty = fy + vd * (dd / maxf(hd, 1.0)) + 4.0
 		for frac in [0.25, 0.5, 0.75, 1.0]:
@@ -1217,6 +1256,71 @@ func update_camera_3(dt: float) -> void:
 	if absf(camera.fov - CAM["fov"]) > 0.1:
 		camera.fov = CAM["fov"]
 	G["cam"]["x"] = fx; G["cam"]["y"] = fz
+	G["cam"]["shake"] *= exp(-dt * 9.0)
+	if G["cam"]["shake"] < 0.15: G["cam"]["shake"] = 0.0
+
+## Câmera de perto no ombro (a pé) e atrás do carro, com braço de mola: o apoio segue a cabeça com um atraso curto,
+## o braço encolhe na hora diante de paredes, chão e pontes, estica devagar, e a visão abre com a velocidade.
+func _cam_arm(dt: float, pl: Dictionary, aspect: float, cmode: int) -> void:
+	var c: Variant = pl["car"]; var f: Dictionary = c if c != null else pl; var wrld: Variant = GState.world
+	var port: bool = aspect < 1.0
+	var ex: Callable = func(k: float) -> float: return 1.0 - exp(-dt * k)
+	var sp: float = c["speed"] if c != null else Vector2(pl["svx"], pl["svy"]).length()
+	var dist_v: float; var side: float = 0.0; var up: float; var fov: float; var ground: float = wrld.surf_h(f["x"], f["y"])
+	if c != null:
+		var P: Dictionary = GState.physics.phys_of(c); var k: float = minf(1.0, sp / 330.0)
+		if CAM["lookT"] <= 0.0:
+			# puxa para onde o carro vai de verdade: numa derrapagem mostra a saída da curva
+			var tgt: float = c["a"]
+			if float(c.get("vf", 0.0)) > 45.0:
+				tgt += clampf(GMath.ang_diff(atan2(c["vy"], c["vx"]), c["a"]), -0.5, 0.5) * 0.55 + float(c.get("stIn", 0.0)) * 0.07
+			CAM["yaw"] += GMath.ang_diff(tgt, CAM["yaw"]) * ex.call(2.6 + k * 2.2)
+			CAM["pitch"] += (0.2 - CAM["pitch"]) * ex.call(1.8)
+		dist_v = c["spec"]["len"] * 0.62 + 30.0 + k * 15.0; up = P["hh"] + 7.0
+		fov = (68.0 if port else 56.0) + k * 13.0
+		if c.get("zc", null) != null: ground = maxf(ground, c["zc"] - P["hh"])
+	else:
+		var run: float = clampf((sp - 40.0) / 35.0, 0.0, 1.0)
+		dist_v = 35.0 + run * 4.0; side = 3.2 if port else 6.2; up = 9.0 if (pl["rag"] or pl["down"] > 0.0) else 15.6
+		fov = (66.0 if port else 57.0) + run * 4.0
+	if port: dist_v *= 1.2
+	dist_v *= float(CAM.get("zoom", 1.0)) * (1.6 if cmode == 1 else 1.0)
+	if cmode == 1: fov += 4.0
+	CAM["fov"] += (fov - CAM["fov"]) * ex.call(5.0)
+	var foot := Vector3(f["x"], ground + up, f["y"])
+	var piv: Vector3 = CAM.get("piv", foot)
+	if not CAM["init"] or not CAM.get("arm_on", false) or Vector2(foot.x - piv.x, foot.z - piv.z).length() > 80.0:
+		piv = foot; CAM["arm"] = dist_v; CAM["sd"] = side
+	CAM["init"] = true; CAM["arm_on"] = true
+	var kf: float = ex.call(22.0 if c != null else 18.0)
+	piv = Vector3(lerpf(piv.x, foot.x, kf), lerpf(piv.y, foot.y, ex.call(10.0)), lerpf(piv.z, foot.z, kf))
+	var lag := Vector2(piv.x - foot.x, piv.z - foot.z); var mx: float = 16.0 if c != null else 5.0
+	if lag.length() > mx:
+		lag = lag.normalized() * mx; piv.x = foot.x + lag.x; piv.z = foot.z + lag.y
+	CAM["piv"] = piv
+	var cy: float = cos(CAM["yaw"]); var sy: float = sin(CAM["yaw"]); var cp: float = cos(CAM["pitch"]); var sn: float = sin(CAM["pitch"])
+	var right := Vector3(-sy, 0.0, cy); var coll: Variant = GState.collision
+	var sf: float = coll.cam_sweep(piv, piv + right * side) if side > 0.0 else 1.0
+	var want: float = side * maxf(0.0, sf - (0.15 if sf < 1.0 else 0.0))
+	CAM["sd"] = want if want < CAM["sd"] else lerpf(CAM["sd"], want, ex.call(5.0))
+	var o: Vector3 = piv + right * float(CAM["sd"]); var back := Vector3(-cy * cp, sn, -sy * cp)
+	var fr: float = coll.cam_sweep(o, o + back * dist_v)
+	var free_v: float = maxf(14.0 if c != null else 6.0, dist_v * fr); var arm: float = CAM["arm"]
+	arm = lerpf(arm, free_v, ex.call((28.0 if fr < 1.0 else 5.0) if free_v < arm else 4.0))
+	if fr < 1.0: arm = minf(arm, free_v + 4.0)
+	CAM["arm"] = arm
+	var p: Vector3 = o + back * arm + Vector3.UP
+	p.y = maxf(p.y, wrld.surf_h(p.x, p.z) + 3.4)
+	CAM["px"] = p.x; CAM["py"] = p.y; CAM["pz"] = p.z; CAM["fx"] = foot.x; CAM["fz"] = foot.z
+	var G: Dictionary = GState.G; var sh: float = G["cam"]["shake"] * 0.45
+	camera.position = p + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * sh
+	# olha adiante, na linha do ombro
+	var look: float = 26.0 + minf(30.0, sp * 0.09) if c != null else 60.0
+	var h_l: float = 1.5 - look * sn * 0.45 if c != null else -look * sn * 0.92
+	var q: float = look if c != null else look * cp
+	camera.look_at(o + Vector3(cy * q, h_l, sy * q), Vector3.UP)
+	camera.fov = CAM["fov"]
+	G["cam"]["x"] = foot.x; G["cam"]["y"] = foot.z
 	G["cam"]["shake"] *= exp(-dt * 9.0)
 	if G["cam"]["shake"] < 0.15: G["cam"]["shake"] = 0.0
 
@@ -1258,6 +1362,7 @@ func update_env(dt: float) -> void:
 	if Q["shadows"]: sun.shadow_enabled = n < 0.85
 	ocean_mat.albedo_color = Color(lerpf(0.54, 0.12, n), lerpf(0.6, 0.14, n), lerpf(0.29, 0.1, n))
 	bld_mat.set_shader_parameter("emissive_strength", n * 0.85)
+	city.set_night(n)
 	env.glow_intensity = lerpf(0.36, 0.72, n)
 	env.glow_hdr_threshold = lerpf(1.08, 0.62, n)
 	vignette_mat.set_shader_parameter("darkness", lerpf(0.3, 0.22, n))
@@ -1313,6 +1418,7 @@ func _sync_entities(dt: float) -> void:
 		for h in md["hl"]: h.visible = hl_on
 		for tl in md["tl"]: tl.visible = hl_on
 		# Animação das rodas: rotação conforme velocidade + esterço esquerda/direita nas dianteiras
+		if md.get("wh", null) != null: mb.wheels.sync(c, md["wh"], GMath.dist2(c["x"], c["y"], CAM["px"], CAM["pz"]), 0.0 if G["paused"] else dt)
 		var wh: Variant = md.get("wheels", null)
 		if wh != null:
 			var wr: float = maxf(2.0, float(wh["r"]))
@@ -1639,7 +1745,11 @@ func render_3d(dt: float) -> void:
 	if not CAM["ready"]: return
 	update_camera_3(dt)
 	update_env(dt)
+	# dirigindo, a luz indireta teria de ser refeita a cada metro e engasgava: volta ao descer do carro
+	var gi: bool = Q["post"] and GState.G["player"]["car"] == null
+	if env.sdfgi_enabled != gi: env.sdfgi_enabled = gi
 	ensure_chunks(false)
+	city.pump(g_chunks, _chunk_cache, CAM["fx"], CAM["fz"], gfx_level())
 	ground_pump()
 	GState.sky.mesh_inst.position = camera.position
 	aim_sun()
@@ -1667,9 +1777,7 @@ func apply_gfx_level(l: int) -> void:
 	Q["post"] = l >= 2; Q["shadows"] = l >= 1
 	if sun != null: sun.shadow_enabled = Q["shadows"]
 	if env != null:
-		env.sdfgi_enabled = Q["post"]
 		env.ssao_enabled = Q["post"]
-		env.ssil_enabled = Q["post"]
 		env.glow_enabled = Q["post"]
 		env.adjustment_enabled = Q["post"]
 	if vignette_rect != null: vignette_rect.visible = Q["post"]

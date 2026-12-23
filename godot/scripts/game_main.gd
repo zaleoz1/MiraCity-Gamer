@@ -6,11 +6,37 @@ var _last_dist_t: float = 0.0
 var _aq: Dictionary = {"dts": [], "t": 0.0, "slow": 0, "fast": 0, "wait": 6, "scale": 1.0, "warm": 6.0, "rose": false}
 var _timers: Array = []
 
+# ---------- tela de carregamento ----------
+var _load_layer: CanvasLayer = null
+var _load_bar: ColorRect = null
+var _load_lbl: Label = null
+
+func _tela_carga() -> void:
+	_load_layer = CanvasLayer.new(); _load_layer.layer = 120; add_child(_load_layer)
+	var bg := ColorRect.new(); bg.color = Color("#0b1020"); bg.set_anchors_preset(Control.PRESET_FULL_RECT); _load_layer.add_child(bg)
+	var box := VBoxContainer.new(); box.set_anchors_preset(Control.PRESET_CENTER); box.grow_horizontal = Control.GROW_DIRECTION_BOTH; box.grow_vertical = Control.GROW_DIRECTION_BOTH
+	box.add_theme_constant_override("separation", 14); bg.add_child(box)
+	var t := Label.new(); t.text = "MIRADOR"; t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_font_size_override("font_size", 54); t.add_theme_color_override("font_color", Color("#ffd23f")); box.add_child(t)
+	var trilho := ColorRect.new(); trilho.color = Color(1, 1, 1, 0.14); trilho.custom_minimum_size = Vector2(420, 8); box.add_child(trilho)
+	_load_bar = ColorRect.new(); _load_bar.color = Color("#ffd23f"); _load_bar.size = Vector2(0, 8); trilho.add_child(_load_bar)
+	_load_lbl = Label.new(); _load_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_load_lbl.add_theme_font_size_override("font_size", 15); _load_lbl.add_theme_color_override("font_color", Color(1, 1, 1, 0.75)); box.add_child(_load_lbl)
+
+func _passo(txt: String, p: float) -> void:
+	_load_lbl.text = txt; _load_bar.size.x = 420.0 * p
+	if OS.has_environment("MT"): print("CARGA ", Time.get_ticks_msec(), " ", txt)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
 func _ready() -> void:
 	GState.main = self
+	_tela_carga()
+	await _passo("Lendo os dados da cidade", 0.05)
 	# 1. Carrega todos os dados JSON + texturas base64
 	GData.load_all()
 
+	await _passo("Preparando o jogo", 0.2)
 	# 2. Instancia todos os subsistemas e registra em GState
 	GState.collision = MiradorCollision.new()
 	GState.world = MiradorWorld.new()
@@ -27,6 +53,7 @@ func _ready() -> void:
 	GState.player_ctrl = MiradorPlayer.new()
 
 	GState.mesh_builder = MiradorMeshBuilder.new()
+	GState.mesh_builder.models_start()
 	GState.gunpose = MiradorGunPose.new()
 	GState.characters = MiradorCharacters.new()
 	GState.ragdoll = MiradorRagdoll.new()
@@ -58,6 +85,7 @@ func _ready() -> void:
 		GState.renderer.Q["shadows"] = saved_gfx >= 1
 		GState.G["gfxLocked"] = true
 
+	await _passo("Levantando ruas, rios e pontes", 0.3)
 	# 4. Gera o mundo real de Mirador (OSM + DEM + prédios + lugares + coletáveis + missões)
 	GState.world.gen_world()
 	GState.collectibles.gen_shells()
@@ -65,6 +93,7 @@ func _ready() -> void:
 	GState.jobs.gen_zones()
 	GState.missions.init_missions()
 
+	await _passo("Montando prédios, luzes e árvores", 0.5)
 	# 5. Inicializa o renderizador 3D e posiciona câmera na casa do jogador para aquecimento
 	var vig_layer := CanvasLayer.new()
 	vig_layer.layer = 5
@@ -77,9 +106,21 @@ func _ready() -> void:
 	# 6. Gera a textura global do mapa (assíncrono via SubViewport GPU)
 	GState.ground_draw.build_map_image_async()
 
+	# deixa pronto o bairro onde o jogador começa, para o jogo abrir sem engasgo
+	await _passo("Construindo o bairro", 0.75)
+	var R: MiradorRenderer3D = GState.renderer
+	for i in range(400):
+		var falta: int = R.warm() + (0 if GState.mesh_builder.models_done() else 1)
+		_load_bar.size.x = 420.0 * (0.75 + 0.23 * minf(1.0, float(i) / 60.0))
+		if falta == 0: break
+		await get_tree().process_frame
+	R.CAM["ready"] = true
+
 	# 7. Configura tela de título com save (se houver)
 	var save_data: Variant = GState.save_mgr.load_save()
 	GState.ui.setup_title(save_data)
+	if OS.has_environment("MT"): print("CARGA ", Time.get_ticks_msec(), " fim")
+	_load_layer.queue_free(); _load_layer = null
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
@@ -171,6 +212,7 @@ func new_game() -> void:
 	for z in GState.jobs.ZONES: G["turf"].append(z["fac"])
 	G["storyDone"] = false
 	reset_runtime()
+	GState.player_ctrl.give_kit()
 	G["mode"] = "play"
 	GState.input_mgr.set_cursor_free(false)
 	schedule_delay(0.9, func():
@@ -215,6 +257,7 @@ func continue_game(s: Dictionary) -> void:
 	if s.get("ammo", null) is Dictionary:
 		for k in s["ammo"].keys(): pl["ammo"][str(k)] = int(s["ammo"][k])
 	pl["weapon"] = str(s.get("weapon", "fists"))
+	if pl["ammo"].is_empty(): GState.player_ctrl.give_kit()
 	if pl["weapon"] != "fists" and not pl["ammo"].has(pl["weapon"]):
 		pl["weapon"] = "fists"
 	pl["armor"] = float(s.get("armor", 0.0))
@@ -398,7 +441,9 @@ func _process(delta: float) -> void:
 	if dt <= 0.0: return
 	_tick_timers(dt)
 	var G: Dictionary = GState.G
-	if G["mode"] != "play": return
+	if G["mode"] != "play":
+		if _load_layer == null: GState.renderer.warm() # no menu, segue preparando o chão em volta
+		return
 	if not G["paused"] and not GState.ui.dialog_open:
 		var n: int = 2 if dt > 1.0 / 28.0 else 1
 		for _i in range(n):

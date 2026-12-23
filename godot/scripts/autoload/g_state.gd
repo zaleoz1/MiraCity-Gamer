@@ -118,12 +118,12 @@ const CAR_COLORS: Array = ["#e74c3c", "#3498db", "#f1c40f", "#ecf0f1", "#2c3e50"
 
 const WEAPONS: Dictionary = {
 	"fists": {"name": "Punhos", "melee": 1, "dmg": 8.0, "rate": 0.36, "range": 13.0},
-	"pistol": {"name": "Pistola", "dmg": 24.0, "rate": 0.26, "spread": 0.035, "aimSpread": 0.35, "aimFov": 42.0, "zoomFovs": [], "scope": "", "speed": 1050.0, "range": 520.0, "snd": "pistol"},
-	"smg": {"name": "Submetralhadora", "dmg": 14.0, "rate": 0.085, "spread": 0.085, "aimSpread": 0.45, "aimFov": 40.0, "zoomFovs": [], "scope": "", "speed": 1050.0, "range": 460.0, "snd": "smg"},
-	"shotgun": {"name": "Escopeta", "dmg": 15.0, "pellets": 7, "rate": 0.75, "spread": 0.22, "aimSpread": 0.68, "aimFov": 44.0, "zoomFovs": [], "scope": "", "speed": 950.0, "range": 300.0, "snd": "shotgun"},
-	"rifle": {"name": "Fuzil de assalto", "dmg": 24.0, "rate": 0.11, "spread": 0.045, "aimSpread": 0.32, "aimFov": 34.0, "zoomFovs": [34.0, 22.0], "zoomLabels": ["1.6x", "2.6x"], "scope": "rifle", "speed": 1250.0, "range": 620.0, "snd": "rifle"},
-	"sniper": {"name": "Fuzil de precisão", "dmg": 130.0, "rate": 1.3, "spread": 0.004, "aimSpread": 0.12, "aimFov": 15.0, "zoomFovs": [15.0, 8.5, 5.2], "zoomLabels": ["4x", "8x", "12x"], "scope": "sniper", "speed": 1900.0, "range": 950.0, "snd": "sniper"},
-	"rpg": {"name": "Lança-foguetes", "dmg": 0.0, "rate": 1.1, "spread": 0.01, "aimSpread": 0.35, "aimFov": 28.0, "zoomFovs": [28.0, 17.0], "zoomLabels": ["2.0x", "3.2x"], "scope": "rpg", "speed": 560.0, "range": 820.0, "rocket": 1, "snd": "rpg"},
+	"pistol": {"name": "Pistola", "mag": 12, "rl": 1.3, "dmg": 24.0, "rate": 0.26, "spread": 0.035, "aimSpread": 0.35, "aimFov": 42.0, "zoomFovs": [], "scope": "", "speed": 1050.0, "range": 520.0, "snd": "pistol"},
+	"smg": {"name": "Submetralhadora", "mag": 30, "rl": 1.7, "dmg": 14.0, "rate": 0.085, "spread": 0.085, "aimSpread": 0.45, "aimFov": 40.0, "zoomFovs": [], "scope": "", "speed": 1050.0, "range": 460.0, "snd": "smg"},
+	"shotgun": {"name": "Escopeta", "mag": 6, "rl": 2.3, "dmg": 15.0, "pellets": 7, "rate": 0.75, "spread": 0.22, "aimSpread": 0.68, "aimFov": 44.0, "zoomFovs": [], "scope": "", "speed": 950.0, "range": 300.0, "snd": "shotgun"},
+	"rifle": {"name": "Fuzil de assalto", "mag": 30, "rl": 2.0, "dmg": 24.0, "rate": 0.11, "spread": 0.045, "aimSpread": 0.32, "aimFov": 34.0, "zoomFovs": [34.0, 22.0], "zoomLabels": ["1.6x", "2.6x"], "scope": "rifle", "speed": 1250.0, "range": 620.0, "snd": "rifle"},
+	"sniper": {"name": "Fuzil de precisão", "mag": 5, "rl": 2.6, "dmg": 130.0, "rate": 1.3, "spread": 0.004, "aimSpread": 0.12, "aimFov": 15.0, "zoomFovs": [15.0, 8.5, 5.2], "zoomLabels": ["4x", "8x", "12x"], "scope": "sniper", "speed": 1900.0, "range": 950.0, "snd": "sniper"},
+	"rpg": {"name": "Lança-foguetes", "mag": 1, "rl": 1.5, "dmg": 0.0, "rate": 1.1, "spread": 0.01, "aimSpread": 0.35, "aimFov": 28.0, "zoomFovs": [28.0, 17.0], "zoomLabels": ["2.0x", "3.2x"], "scope": "rpg", "speed": 560.0, "range": 820.0, "rocket": 1, "snd": "rpg"},
 }
 const WORDER: Array = ["fists", "pistol", "smg", "shotgun", "rifle", "sniper", "rpg"]
 const SKINS: Array = ["#f1c9a5", "#e0ac69", "#c68642", "#8d5524", "#5c3a21", "#ffdbac"]

@@ -44,6 +44,10 @@ const TILE_RGB: Dictionary = {
 }
 
 func _exit_tree() -> void:
+	if _tint_task >= 0: WorkerThreadPool.wait_for_task_completion(_tint_task); _tint_task = -1
+	if GState.grass != null: GState.grass.finish()
+	if GState.ai != null: GState.ai._ff_wait()
+	if GState.mesh_builder != null: GState.mesh_builder.models_done(true)
 	if _mip_task_id >= 0:
 		WorkerThreadPool.wait_for_task_completion(_mip_task_id)
 		_mip_task_id = -1
@@ -117,7 +121,7 @@ func setup() -> void:
 		_chunk_vp.add_child(layer)
 		_layers.append(layer)
 
-func _update_tint_tex(cx: int, cy: int) -> void:
+func _tint_job(cx: int, cy: int) -> void:
 	var N: int = GMath.CH + 2
 	var bx: int = cx * GMath.CH
 	var by: int = cy * GMath.CH
@@ -142,8 +146,6 @@ func _update_tint_tex(cx: int, cy: int) -> void:
 				_tint_data[o + 1] = 134
 				_tint_data[o + 2] = 58
 				_tint_data[o + 3] = int(255.0 * (0.1 + minf(1.0, (n - 0.36) / 0.14) * 0.2))
-	_tint_img.set_data(N, N, false, Image.FORMAT_RGBA8, _tint_data)
-	_tint_tex.update(_tint_img)
 
 func make_quick_chunk_tex(cx: int, cy: int) -> ImageTexture:
 	var w: Variant = GState.world
@@ -181,8 +183,21 @@ func start_chunk_bake(key: int, cx: int, cy: int, lod: int, res: float, L: Varia
 	_busy_lod = lod
 	_busy_cx = cx
 	_busy_cy = cy
+	_got = null; _asked = false
+	_tint_task = WorkerThreadPool.add_task(_tint_job.bind(cx, cy))
+	_pend = [cx, cy, res, L]
+
+var _tint_task: int = -1
+var _pend: Array = []
+var _asked: bool = false
+var _got: Variant = null
+func _on_pixels(data: PackedByteArray) -> void: _got = data
+
+func _draw_chunk() -> void:
+	var cx: int = _pend[0]; var cy: int = _pend[1]; var res: float = _pend[2]; var L: Variant = _pend[3]
+	_tint_img.set_data(GMath.CH + 2, GMath.CH + 2, false, Image.FORMAT_RGBA8, _tint_data)
+	_tint_tex.update(_tint_img)
 	_wait_frames = 2
-	_update_tint_tex(cx, cy)
 
 	var x0: float = float(cx) * GMath.CHP
 	var y0: float = float(cy) * GMath.CHP
@@ -226,12 +241,26 @@ func poll_chunk_bake() -> Variant:
 
 	if _busy_key == -999999:
 		return null
+	if _tint_task >= 0:
+		if WorkerThreadPool.is_task_completed(_tint_task):
+			WorkerThreadPool.wait_for_task_completion(_tint_task); _tint_task = -1; _draw_chunk()
+		return null
 	_wait_frames -= 1
 	if _wait_frames > 0:
 		return null
-	var img: Image = _chunk_vp.get_texture().get_image()
+	var img: Image = null
+	var rd: RenderingDevice = RenderingServer.get_rendering_device()
+	if rd != null:
+		if not _asked:
+			_asked = rd.texture_get_data_async(RenderingServer.texture_get_rd_texture(_chunk_vp.get_texture().get_rid()), 0, _on_pixels) == OK
+			if _asked: return null
+		elif _got == null: return null
+		elif _got.size() == _chunk_vp.size.x * _chunk_vp.size.y * 4:
+			img = Image.create_from_data(_chunk_vp.size.x, _chunk_vp.size.y, false, Image.FORMAT_RGBA8, _got)
+		_got = null
+	if img == null: img = _chunk_vp.get_texture().get_image()
 	if img == null or img.is_empty():
-		_wait_frames = 1
+		_wait_frames = 1; _asked = false
 		return null
 	_mip_img = img
 	_mip_task_id = WorkerThreadPool.add_task(func(): _mip_img.generate_mipmaps())
@@ -356,10 +385,9 @@ class _GroundLayer extends Node2D:
 				if L == null: return
 				for rv in L["water"]:
 					_stroke_pts(rv["P"], 190.0 if int(rv["k"]) == 0 else 70.0, Color("#8a7048"))
+				# aqui só o leito de lama: a água é uma malha à parte
 				for rv in L["water"]:
-					_stroke_pts(rv["P"], 150.0 if int(rv["k"]) == 0 else 52.0, Color("#2f7fb0"))
-				for rv in L["water"]:
-					_stroke_dashed(rv["P"], 4.0, Color(1, 1, 1, 0.12), 30.0, 60.0)
+					_stroke_pts(rv["P"], 150.0 if int(rv["k"]) == 0 else 52.0, Color("#54452d"))
 			4:
 				# Trilhas e acostamentos rurais de terra
 				if L == null: return
@@ -422,21 +450,13 @@ class _GroundLayer extends Node2D:
 					for sd in [-1.0, 1.0]:
 						_stroke_pts(GMath.offset_line(e["pts"], sd * (float(e["hw"]) - 7.0)), 3.0, Color(1, 1, 1, 0.72))
 			11:
-				# Esconde pista pintada apenas no vão elevado das pontes
+				# Esconde, embaixo da ponte, a pista pintada no leito
 				if L == null: return
 				var c_br: Color = Color.WHITE if has_pat else Color("#8a9a4b")
-				for b in L.get("bridges", []):
-					var P: Array = b["P"]
-					var H: Variant = b.get("H", null)
-					var Gn: Variant = b.get("G", null)
-					var bw: float = float(b["w"]) + 44.0
-					if H == null or Gn == null or H.size() != P.size():
-						_stroke_pts(P, bw, c_br)
-					else:
-						for i in range(1, P.size()):
-							if maxf(H[i] - Gn[i], H[i - 1] - Gn[i - 1]) < 10.0:
-								continue
-							_stroke_pts([P[i - 1], P[i]], bw, c_br)
+				for b in L.get("bridges", []): # P já vem sem as pontas
+					var bp := PackedVector2Array()
+					for p in b["P"]: bp.append(Vector2(p[0], p[1]))
+					if bp.size() > 1: draw_polyline(bp, c_br, float(b["w"]) + 36.0, false)
 			12:
 				# Sombras suaves das árvores e palmeiras no chão
 				if L == null: return

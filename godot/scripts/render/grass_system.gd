@@ -138,9 +138,20 @@ func update_grass(dt: float, gfx_lv: int) -> void:
 	mat.set_shader_parameter("g_focus", Vector3(CAM["fx"], 0.0, CAM["fz"]))
 	var x: float = CAM["fx"]; var z: float = CAM["fz"]
 	var dx0: float = x - fx; var dz0: float = z - fz
+	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		finish(); mm.buffer = _mm_buf; mm.visible_instance_count = _n
 	if not dirty and dx0 * dx0 + dz0 * dz0 < 25.0 * 25.0:
 		return
-	var made: int = 0; var miss: bool = false
+	if _task >= 0: return
+	dirty = false; fx = x; fz = z
+	_task = WorkerThreadPool.add_task(_job.bind(x, z))
+
+var _task: int = -1
+var _n: int = 0
+func finish() -> void:
+	if _task >= 0: WorkerThreadPool.wait_for_task_completion(_task); _task = -1
+
+func _job(x: float, z: float) -> void:
 	var list: Array = []
 	var bx0: int = int(floor((x - R) / B)); var bx1: int = int(floor((x + R) / B))
 	var by0: int = int(floor((z - R) / B)); var by1: int = int(floor((z + R) / B))
@@ -149,12 +160,9 @@ func update_grass(dt: float, gfx_lv: int) -> void:
 			var k: int = bx * 100000 + by
 			var o: Variant = blocks.get(k, null)
 			if o == null:
-				if made >= 2: miss = true; continue
 				o = _grass_block(bx, by)
 				blocks[k] = {"d": o, "bx": bx, "by": by}
-				made += 1
 			list.append(blocks[k]["d"])
-	dirty = miss; fx = x; fz = z
 	# Evicção suave apenas de blocos distantes (nunca zera os blocos ao redor)
 	if blocks.size() > 180:
 		var cbx: int = int(floor(x / B)); var cby: int = int(floor(z / B))
@@ -179,5 +187,4 @@ func update_grass(dt: float, gfx_lv: int) -> void:
 				_mm_buf[dst + 12] = blk[i + 12]; _mm_buf[dst + 13] = 0.0; _mm_buf[dst + 14] = 0.0; _mm_buf[dst + 15] = 0.0
 				dst += 16; n += 1
 			i += 16
-	mm.buffer = _mm_buf
-	mm.visible_instance_count = n
+	_n = n

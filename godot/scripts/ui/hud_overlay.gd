@@ -135,7 +135,7 @@ func _draw() -> void:
 		_draw_star(sx, sy, 8.0, sc)
 
 	var w: Dictionary = GState.WEAPONS[pl["weapon"]]
-	var wl: String = str(w["name"]) + ("" if w.get("melee", false) else "  " + str(int(pl["ammo"].get(pl["weapon"], 0))))
+	var wl: String = str(w["name"]) + ("" if w.get("melee", false) else "  %d / %d" % [GState.player_ctrl.mag_of(pl["weapon"]), int(pl["ammo"].get(pl["weapon"], 0)) - GState.player_ctrl.mag_of(pl["weapon"])])
 	_hud_text(wl, rx, safe_t + 68.0, 13, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
 	if pl["car"] != null:
 		var hl_txt: String = "Farol ON" if GState.renderer.car_hl_on(pl["car"], GState.night_k()) else "Farol OFF"
@@ -150,6 +150,13 @@ func _draw() -> void:
 		var vm: Variant = GState.player_ctrl.nearest_vending(42.0)
 		if vm != null:
 			_hud_text("[E] Comprar Lanche · R$ 15 (+45 Vida e Fôlego)", VW * 0.5, VH - 96.0, 14, Color("#ffe066"), HORIZONTAL_ALIGNMENT_CENTER)
+
+	if not OS.has_feature("mobile"): _draw_pc_bar(VW, VH, pl)
+	if float(pl.get("reT", 0.0)) > 0.0:
+		var u: float = 1.0 - float(pl["reT"]) / float(pl["reM"]); var c0 := Vector2(VW * 0.5, VH * 0.5)
+		draw_arc(c0, 20.0, 0.0, TAU, 32, Color(0, 0, 0, 0.45), 4.0, true)
+		draw_arc(c0, 20.0, -PI * 0.5, -PI * 0.5 + TAU * u, 32, Color("#ffd43b"), 3.0, true)
+		_hud_text("Recarregando", c0.x, c0.y + 36.0, 12, Color("#ffe08a"), HORIZONTAL_ALIGNMENT_CENTER)
 
 	# Indicador de foco de câmera em NPC / Objeto
 	var foc: Variant = GState.renderer.CAM.get("focus", null)
@@ -253,6 +260,38 @@ func _draw() -> void:
 		draw_rect(Rect2(0, 0, VW, VH), Color(0.08, 0.12, 0.35, a) if G["deadKind"] == "busted" else Color(0.24, 0, 0, a))
 	if G["fade"] > 0.0:
 		draw_rect(Rect2(0, 0, VW, VH), Color(0, 0, 0, clampf(float(G["fade"]), 0.0, 1.0)))
+
+## barra do PC: armas com o número da tecla e o que dá para fazer agora
+const SLOT_N: Dictionary = {"fists": "Punhos", "pistol": "Pistola", "smg": "SMG", "shotgun": "Escopeta", "rifle": "Fuzil", "sniper": "Precisão", "rpg": "RPG"}
+func _draw_pc_bar(VW: float, VH: float, pl: Dictionary) -> void:
+	if GState.ui.dialog_open: return
+	var x: float = 14.0; var y: float = VH - 56.0
+	for i in range(GState.WORDER.size()):
+		var w: String = GState.WORDER[i]
+		if w != "fists" and not pl["ammo"].has(w): continue
+		var on: bool = w == pl["weapon"]; var n: int = int(pl["ammo"].get(w, 0)); var dry: bool = w != "fists" and n <= 0
+		draw_rect(Rect2(x, y, 62.0, 42.0), Color(0.04, 0.05, 0.1, 0.72 if on else 0.42))
+		draw_rect(Rect2(x, y, 62.0, 42.0), Color("#ffd43b") if on else Color(1, 1, 1, 0.22), false, 2.0 if on else 1.0)
+		_hud_text(str(i + 1), x + 6.0, y + 10.0, 11, Color("#ffd43b"))
+		_hud_text("" if w == "fists" else str(n), x + 56.0, y + 10.0, 11, Color("#ff8787") if dry else Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
+		_hud_text(SLOT_N[w], x + 31.0, y + 29.0, 11, Color(1, 1, 1, 1.0 if on else 0.7), HORIZONTAL_ALIGNMENT_CENTER)
+		x += 67.0
+	# o que cada tecla faz agora
+	var A: Array = []
+	if pl["car"] != null:
+		A = [["W S", "Acelerar / Ré"], ["A D", "Virar"], ["Shift", "Freio de mão"], ["Clique", "Atirar"], ["E", "Sair"], ["R", "Rádio"], ["M", "Mapa"]]
+	else:
+		A = [["Clique", "Socar" if pl["weapon"] == "fists" else "Atirar"], ["Shift", "Correr"], ["E", "Entrar no carro"], ["M", "Mapa"], ["V", "Câmera"]]
+		if pl["weapon"] != "fists": A.insert(1, ["Botão dir.", "Mirar"]); A.insert(2, ["R", "Recarregar"])
+	var ay: float = VH - 14.0 - float(A.size()) * 21.0; var IN: Dictionary = GState.input_mgr.IN
+	for q in A:
+		var hot: bool = (q[0] == "Clique" and IN["fire"]) or (q[0] == "Shift" and IN["alt"]) or (q[0] == "Botão dir." and IN["aim"])
+		var kw: float = _font.get_string_size(q[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 12.0
+		draw_rect(Rect2(VW - 14.0 - kw, ay, kw, 18.0), Color("#ffd43b") if hot else Color(0.04, 0.05, 0.1, 0.65))
+		draw_rect(Rect2(VW - 14.0 - kw, ay, kw, 18.0), Color(1, 1, 1, 0.35), false, 1.0)
+		_hud_text(q[0], VW - 14.0 - kw * 0.5, ay + 9.0, 11, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+		_hud_text(q[1], VW - 22.0 - kw, ay + 9.0, 12, Color(1, 1, 1, 0.9), HORIZONTAL_ALIGNMENT_RIGHT)
+		ay += 21.0
 
 func _draw_minimap(cx: float, cy: float, R: float) -> void:
 	var G: Dictionary = GState.G; var pl: Dictionary = G["player"]

@@ -19,6 +19,63 @@ func cycle_weapon() -> void:
 	GState.ui.toast(GState.WEAPONS[pl["weapon"]]["name"] + suffix, 1.4)
 	GState.audio.sfx("click", 0.0, 0.0, 1.0)
 
+func pick_weapon(i: int) -> void:
+	var pl: Dictionary = GState.G["player"]; var w: String = GState.WORDER[i]
+	if w == pl["weapon"]: return
+	if w != "fists" and not pl["ammo"].has(w):
+		GState.ui.toast("Você ainda não tem: " + str(GState.WEAPONS[w]["name"]), 1.4); return
+	pl["weapon"] = w; pl["zoomLvl"] = 0
+	GState.audio.sfx("click", 0.0, 0.0, 1.0)
+
+const START_KIT: Dictionary = {"pistol": 60, "smg": 120, "shotgun": 24, "rifle": 90}
+func give_kit() -> void:
+	var pl: Dictionary = GState.G["player"]
+	for w in START_KIT: pl["ammo"][w] = maxi(int(pl["ammo"].get(w, 0)), START_KIT[w])
+	if pl["weapon"] == "fists": pl["weapon"] = "pistol"
+
+# ---------- pente e recarga ----------
+# pl.ammo é o total de balas (vai para o save); pl.mag diz quantas estão no pente
+func mag_of(w: String) -> int:
+	var pl: Dictionary = GState.G["player"]
+	if not pl.has("mag"): pl["mag"] = {}
+	pl["mag"][w] = mini(int(pl["mag"].get(w, GState.WEAPONS[w]["mag"])), int(pl["ammo"].get(w, 0)))
+	return pl["mag"][w]
+
+func start_reload(w: String = "") -> bool:
+	var pl: Dictionary = GState.G["player"]
+	if w.is_empty():
+		if pl["car"] != null: return false # no carro a tecla R é do rádio; a recarga é automática
+		w = pl["weapon"]
+	var W: Dictionary = GState.WEAPONS[w]
+	if W.has("melee") or not pl["alive"]: return false
+	if float(pl.get("reT", 0.0)) > 0.0: return true
+	var m: int = mag_of(w)
+	if m >= int(W["mag"]) or int(pl["ammo"].get(w, 0)) <= m: return false
+	pl["reT"] = W["rl"]; pl["reM"] = W["rl"]; pl["reW"] = w
+	GState.audio.sfx("magOut", 0.0, 0.0, 0.8)
+	return true
+
+func tick_reload(pl: Dictionary, dt: float) -> void:
+	if float(pl.get("reT", 0.0)) <= 0.0: return
+	if not pl["alive"] or (pl["car"] == null and pl["weapon"] != pl["reW"]):
+		pl["reT"] = 0.0; return # trocou de arma: perde a recarga
+	pl["reT"] -= dt
+	if pl["reT"] <= 0.0:
+		pl["reT"] = 0.0
+		pl["mag"][pl["reW"]] = mini(int(GState.WEAPONS[pl["reW"]]["mag"]), int(pl["ammo"].get(pl["reW"], 0)))
+		GState.audio.sfx("magIn", 0.0, 0.0, 0.8)
+
+## volante: gira aos poucos, volta sozinho ao centro e contraesterça de leve quando a traseira escapa
+func steer_player(c: Dictionary, want: float, dt: float, analog: bool) -> void:
+	var v: float = c["speed"]; var cur: float = float(c.get("stIn", 0.0)); var back: bool = want == 0.0 or want * cur < 0.0
+	var rate: float = 7.0 + minf(3.5, v * 0.016) if back else (7.5 if analog else 5.2) / (1.0 + v / 600.0)
+	c["stIn"] = move_toward(cur, want, rate * dt)
+	var help: float = 0.0
+	if c.get("wheels", true) and not c["spec"].get("moto", 0) and v > 70.0 and float(c.get("vf", 0.0)) > 40.0:
+		var slip: float = atan2(-c["vx"] * sin(c["a"]) + c["vy"] * cos(c["a"]), c["vf"])
+		if absf(slip) > 0.07: help = clampf(slip * (0.35 if c["hb"] else 0.95), -0.55, 0.55)
+	c["steer"] = clampf(c["stIn"] + help, -1.0, 1.0)
+
 func weapon_zoom_fovs(w_key: String) -> Array:
 	var w: Dictionary = GState.WEAPONS.get(w_key, {})
 	var zf: Variant = w.get("zoomFovs", [])
@@ -130,6 +187,9 @@ func player_fire() -> void:
 				alt = k; break
 		GState.ui.toast("Sem munição!", 1.2)
 		pl["weapon"] = alt; pl["fireCd"] = 0.3; return
+	if float(pl.get("reT", 0.0)) > 0.0: return
+	if mag_of(pl["weapon"]) <= 0:
+		start_reload(pl["weapon"]); return
 	var yaw: float = GState.renderer.CAM["yaw"]
 	var is_aiming: bool = bool(pl.get("aiming", false))
 	var tgt: Variant = find_reticle_target(pl, yaw, w["range"]) if is_aiming else find_target(pl["x"], pl["y"], yaw, w["range"], false)
@@ -139,7 +199,8 @@ func player_fire() -> void:
 	pl["a"] = ang; pl["aimT"] = 0.45
 	var eff_spread: float = float(w.get("spread", 0.0)) * (float(w.get("aimSpread", 0.45)) if is_aiming else 1.0)
 	GState.combat.fire_bullet(pl, pl["x"] + cos(ang) * 14.0, pl["y"] + sin(ang) * 14.0, ang, w, eff_spread)
-	pl["ammo"][pl["weapon"]] -= 1
+	pl["ammo"][pl["weapon"]] -= 1; pl["mag"][pl["weapon"]] -= 1
+	if pl["mag"][pl["weapon"]] <= 0: start_reload(pl["weapon"])
 	pl["fireCd"] = w["rate"]
 	pl["recoil"] = minf(1.0, float(pl.get("recoil", 0.0)) + (0.65 if is_aiming else 0.85))
 	var shake_v: float = 5.0 if w.get("rocket", 0) else (4.0 if (pl["weapon"] == "shotgun" or pl["weapon"] == "sniper") else 1.2)
@@ -157,7 +218,9 @@ func drive_by() -> void:
 			if int(pl["ammo"].get(k, 0)) > 0: wk = k; break
 		if wk.is_empty():
 			pl["fireCd"] = 0.5; GState.ui.toast("Sem arma para atirar do carro", 1.4); return
-	if int(pl["ammo"].get(wk, 0)) <= 0: return
+	if int(pl["ammo"].get(wk, 0)) <= 0 or float(pl.get("reT", 0.0)) > 0.0: return
+	if mag_of(wk) <= 0:
+		start_reload(wk); return
 	var w: Dictionary = GState.WEAPONS[wk]
 	var tgt: Variant = find_target(c["x"], c["y"], GState.renderer.CAM["yaw"], w["range"] * 0.9, true)
 	if tgt != null:
@@ -167,7 +230,8 @@ func drive_by() -> void:
 	var ox: float = c["x"] + cos(ang) * (c["spec"]["wid"] * 0.5 + 8.0) if tgt != null else c["x"] + cos(c["a"]) * off
 	var oy: float = c["y"] + sin(ang) * (c["spec"]["wid"] * 0.5 + 8.0) if tgt != null else c["y"] + sin(c["a"]) * off
 	GState.combat.fire_bullet(pl, ox, oy, ang, w)
-	pl["ammo"][wk] -= 1; pl["fireCd"] = w["rate"] * 1.15
+	pl["ammo"][wk] -= 1; pl["mag"][wk] -= 1; pl["fireCd"] = w["rate"] * 1.15
+	if pl["mag"][wk] <= 0: start_reload(wk)
 
 func _door_geometry(c: Dictionary, pl: Dictionary, prefer_side: float = 0.0) -> Dictionary:
 	var fx: float = cos(c["a"]); var fy: float = sin(c["a"])
@@ -389,8 +453,8 @@ func exit_car(silent: bool = false) -> void:
 	var cands: Array = [[fy * off, -fx * off, 1.0], [-fy * off, fx * off, -1.0], [fx * lo, fy * lo, 1.0], [-fx * lo, -fy * lo, 1.0]]
 	var ox: float = cands[0][0]; var oy: float = cands[0][1]; var side: float = cands[0][2]
 	for ab in cands:
-		var push: Vector2 = GState.collision.circle_push(c["x"] + ab[0], c["y"] + ab[1], pl["r"])
-		if push.x == 0.0 and push.y == 0.0 and not GState.world.solid_at(c["x"] + ab[0], c["y"] + ab[1]):
+		var push: Vector2 = GState.collision.circle_push(c["x"] + ab[0], c["y"] + ab[1], MiradorCollision.PED_R)
+		if push.x == 0.0 and push.y == 0.0 and GState.collision.los(c["x"], c["y"], c["x"] + ab[0], c["y"] + ab[1]):
 			ox = ab[0]; oy = ab[1]; side = ab[2]; break
 	var to_x: float = c["x"] + ox; var to_y: float = c["y"] + oy
 	var from_x: float = lerpf(c["x"], to_x, 0.35); var from_y: float = lerpf(c["y"], to_y, 0.35)
@@ -515,7 +579,7 @@ func _tick_car_anim(pl: Dictionary, dt: float) -> bool:
 func update_player(dt: float) -> void:
 	var G: Dictionary = GState.G
 	var pl: Dictionary = G["player"]
-	pl["fireCd"] -= dt; pl["aimT"] -= dt
+	pl["fireCd"] -= dt; pl["aimT"] -= dt; tick_reload(pl, dt)
 	pl["recoil"] = maxf(0.0, float(pl.get("recoil", 0.0)) - dt * 5.0)
 	var c: Variant = pl["car"]
 	if not pl["alive"] or G["deadT"] > 0.0 or G["freeze"] or GState.ui.dialog_open:
@@ -530,7 +594,7 @@ func update_player(dt: float) -> void:
 	if pl["down"] > 0.0 and c == null:
 		pl["aiming"] = false; pl["aimTarget"] = null
 		pl["vx"] = 0.0; pl["vy"] = 0.0; return
-	if c == null and not pl["rag"] and GState.world.solid_at(pl["x"], pl["y"]):
+	if c == null and not pl["rag"] and GState.collision.wall_at(pl["x"], pl["y"]):
 		pl["stuckT"] = float(pl.get("stuckT", 0.0)) + dt
 		if pl["stuckT"] > 0.5:
 			var f: Dictionary = GState.world.free_spot(pl["x"], pl["y"])
@@ -547,13 +611,13 @@ func update_player(dt: float) -> void:
 		if mv["kb"]:
 			var k: Dictionary = in_d["keys"]
 			c["throttle"] = 1.0 if k.get("u", false) else (-1.0 if k.get("d", false) else 0.0)
-			c["steer"] = (1.0 if k.get("r", false) else 0.0) - (1.0 if k.get("l", false) else 0.0)
+			steer_player(c, (1.0 if k.get("r", false) else 0.0) - (1.0 if k.get("l", false) else 0.0), dt, false)
 		elif mv["m"] > 0.12:
 			var fy: float = -mv["y"]; var sx: float = mv["x"]
 			c["throttle"] = (0.35 if absf(sx) > 0.3 else 0.0) if absf(fy) < 0.18 else clampf(fy * 1.35, -1.0, 1.0)
-			c["steer"] = clampf(sx * 1.55, -1.0, 1.0)
+			steer_player(c, signf(sx) * pow(minf(1.0, absf(sx) * 1.35), 1.3), dt, true)
 		else:
-			c["throttle"] = 0.0; c["steer"] = 0.0
+			c["throttle"] = 0.0; steer_player(c, 0.0, dt, false)
 		c["hb"] = bool(in_d["alt"])
 		if float(c.get("hornT", 0.0)) > 0.0:
 			c["hornT"] = maxf(0.0, float(c["hornT"]) - dt)
@@ -597,10 +661,16 @@ func update_player(dt: float) -> void:
 			var w_cur: Dictionary = GState.WEAPONS[pl["weapon"]]
 			pl["aimTarget"] = find_reticle_target(pl, float(CAM["yaw"]), float(w_cur["range"]))
 		elif mv["m"] > 0.1 and pl["aimT"] <= 0.0 and pl["atk"] == null:
-			pl["a"] = atan2(wy, wx)
+			pl["a"] += GMath.ang_diff(atan2(wy, wx), pl["a"]) * (1.0 - exp(-dt * 13.0)) # vira o corpo, não estala
 		elif pl["atk"] == null and pl["foe"] != null and pl["weapon"] == "fists" and GMath.dist(pl["x"], pl["y"], pl["foe"]["x"], pl["foe"]["y"]) < 45.0:
 			pl["a"] += GMath.ang_diff(atan2(pl["foe"]["y"] - pl["y"], pl["foe"]["x"] - pl["x"]), pl["a"]) * minf(1.0, dt * 8.0)
-		if not is_aiming and mv["m"] > 0.3 and CAM["lookT"] <= 0.0 and CAM.get("focus", null) == null and fwd > 0.2:
+		# no PC a câmera acompanha a curva da corrida quando o mouse está parado (touchpad costuma ser ignorado com teclas apertadas)
+		if not OS.has_feature("mobile"):
+			var go: bool = mv["m"] > 0.3 and absf(side) > 0.2 and not is_aiming and not bool(in_d["fire"]) and pl["atk"] == null and float(CAM.get("mouseT", 0.0)) <= 0.0 and CAM.get("focus", null) == null
+			var to: float = side * (1.75 if in_d["alt"] else 1.45) * (0.55 if fwd < -0.2 else 1.0) if go else 0.0
+			CAM["fol"] = lerpf(float(CAM.get("fol", 0.0)), to, 1.0 - exp(-dt * (3.5 if go else 14.0)))
+			CAM["yaw"] += CAM["fol"] * dt
+		elif not is_aiming and mv["m"] > 0.3 and CAM["lookT"] <= 0.0 and CAM.get("focus", null) == null and fwd > 0.2:
 			CAM["yaw"] += GMath.ang_diff(pl["a"], CAM["yaw"]) * dt * 1.1 * mv["m"]
 		pl["run"] = sprinting
 		if bool(in_d["fire"]) and pl["weapon"] == "fists" and pl["fireCd"] > 0.0 and pl["fireCd"] < 0.25:

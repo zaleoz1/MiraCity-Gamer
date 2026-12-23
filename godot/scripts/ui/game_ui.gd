@@ -1218,6 +1218,9 @@ func update_ui(dt: float) -> void:
 	if hud != null: hud.queue_redraw()
 	_update_buttons()
 
+func _key(t: String, k: String) -> String:
+	return t if OS.has_feature("mobile") else t + "\n[" + k + "]"
+
 func _update_buttons() -> void:
 	var pl: Variant = GState.G["player"]
 	if pl == null: return
@@ -1225,9 +1228,10 @@ func _update_buttons() -> void:
 	var st: String = str(in_car) + "|" + str(pl["weapon"])
 	if st == _last_btn_state: return
 	_last_btn_state = st
-	_btn_enter.text = "SAIR" if in_car else "ENTRAR"
-	_btn_alt.text = "FREIO" if in_car else "CORRER"
+	_btn_enter.text = _key("SAIR" if in_car else "ENTRAR", "E")
+	_btn_alt.text = _key("FREIO" if in_car else "CORRER", "Shift")
 	_btn_radio.visible = GState.audio.can_control_radio()
-	_btn_fire.text = "SOCAR" if (pl["weapon"] == "fists" and not in_car) else "ATIRAR"
+	_btn_fire.text = _key("SOCAR" if (pl["weapon"] == "fists" and not in_car) else "ATIRAR", "Clique")
+	_btn_radio.text = _key("RÁDIO", "R")
 	var wnames: Dictionary = {"fists": "PUNHO", "pistol": "PISTOLA", "smg": "SMG", "shotgun": "ESCOPETA", "rifle": "FUZIL", "sniper": "PRECISÃO", "rpg": "RPG"}
-	_btn_weap.text = str(wnames.get(pl["weapon"], "ARMA"))
+	_btn_weap.text = _key(str(wnames.get(pl["weapon"], "ARMA")), "Q")

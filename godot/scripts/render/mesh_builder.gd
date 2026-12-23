@@ -60,6 +60,7 @@ var pickup_gloss_mat: StandardMaterial3D = null
 var vend_glass_mat: StandardMaterial3D = null
 var vend_glow_mat: StandardMaterial3D = null
 var wheel_tire_mat: StandardMaterial3D = null
+var wheels := preload("res://scripts/render/wheels.gd").new()
 var wheel_rim_mat: StandardMaterial3D = null
 var lb_mesh: BoxMesh = null
 var lb_mesh_s: BoxMesh = null
@@ -476,7 +477,7 @@ func add_building_3d(g: Dictionary, g_roof: Dictionary, g_flat: Dictionary, b: D
 func add_tree_3d(g: Dictionary, o: Dictionary, trees_3d_on: bool) -> void:
 	if o["type"] == "tree" and trees_3d_on:
 		return
-	var G0: float = GState.world.ground_h(o["x"], o["y"]) - 1.0
+	var G0: float = GState.world.surf_h(o["x"], o["y"]) - 1.0
 	var g2: Dictionary = gb_new()
 	add_tree_3d_flat(g2, o)
 	var base: int = g["p"].size()
@@ -906,8 +907,43 @@ func m3d_key(type_name: String) -> Variant:
 
 func m3d_geo(k: String) -> ArrayMesh:
 	var ck: String = "g" + k
-	if m3d_cache.has(ck):
-		return m3d_cache[ck]
+	if not m3d_cache.has(ck): m3d_cache[ck] = _geo_of(k)
+	return m3d_cache[ck]
+
+## prepara todos os modelos em paralelo durante o carregamento, para nenhum carro travar o jogo ao aparecer
+var _mdl_task: int = -1
+var _mdl_keys: Array = []
+var _mdl_out: Array = []
+func models_start() -> void:
+	for k in MODEL_FOR.values():
+		if GData.M3D.has(k) and not _mdl_keys.has(k): _mdl_keys.append(k)
+	_mdl_out.resize(_mdl_keys.size())
+	_mdl_task = WorkerThreadPool.add_group_task(func(i: int): _mdl_out[i] = [_geo_of(_mdl_keys[i]), _tex_of(_mdl_keys[i])], _mdl_keys.size())
+
+func models_done(wait: bool = false) -> bool:
+	if _mdl_task < 0: return true
+	if not wait and not WorkerThreadPool.is_group_task_completed(_mdl_task): return false
+	WorkerThreadPool.wait_for_group_task_completion(_mdl_task); _mdl_task = -1
+	for i in _mdl_keys.size():
+		var k: String = _mdl_keys[i]; m3d_cache["g" + k] = _mdl_out[i][0]
+		_keep_tex(k, _mdl_out[i][1])
+	_mdl_out.clear()
+	return true
+
+func _keep_tex(k: String, T: Array) -> void:
+	for q in 3:
+		if T[q] != null: m3d_cache[["t", "n", "r"][q] + k] = T[q]
+
+func _tex_of(k: String) -> Array:
+	var img: Image = GData.decode_data_url_image(GData.M3D[k]["tex"])
+	if img == null: return [null, null, null]
+	img.generate_mipmaps()
+	# Carros/motos: áreas escuras (pneus/borrachas) mais foscas; pintura/vidros brilhantes com clearcoat
+	var lo: float = 0.72 if k == "igreja" else (0.38 if k == "trator" else 0.20)
+	var hi: float = 0.96 if k == "igreja" else (0.88 if k == "trator" else 0.82)
+	return [ImageTexture.create_from_image(img), GData.make_normal_tex_from_image(img, 1.5 if k == "igreja" else 0.78, 256, false), GData.make_roughness_tex_from_image(img, lo, hi, true, 256)]
+
+func _geo_of(k: String) -> ArrayMesh:
 	var D: Dictionary = GData.M3D[k]
 	var n: int = int(D["n"])
 	var pb: PackedByteArray = Marshalls.base64_to_raw(D["pos"])
@@ -952,7 +988,6 @@ func m3d_geo(k: String) -> ArrayMesh:
 	arrays[Mesh.ARRAY_TEX_UV] = UV
 	arrays[Mesh.ARRAY_INDEX] = I
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	m3d_cache[ck] = mesh
 	return mesh
 
 func m3d_mat(k: String, dead: bool) -> StandardMaterial3D:
@@ -966,24 +1001,8 @@ func m3d_mat(k: String, dead: bool) -> StandardMaterial3D:
 	var ntex: ImageTexture = m3d_cache.get(nk, null)
 	var rtex: ImageTexture = m3d_cache.get(rk, null)
 	if tex == null:
-		var img: Image = GData.decode_data_url_image(GData.M3D[k]["tex"])
-		if img != null:
-			img.generate_mipmaps()
-			tex = ImageTexture.create_from_image(img)
-			m3d_cache[tk] = tex
-			var n_str: float = 1.5 if k == "igreja" else 0.78
-			ntex = GData.make_normal_tex_from_image(img, n_str, 256, false)
-			if ntex != null:
-				m3d_cache[nk] = ntex
-			if k == "igreja":
-				rtex = GData.make_roughness_tex_from_image(img, 0.72, 0.96, true, 256)
-			elif k == "trator":
-				rtex = GData.make_roughness_tex_from_image(img, 0.38, 0.88, true, 256)
-			else:
-				# Carros/motos: áreas escuras (pneus/borrachas) mais foscas; pintura/vidros brilhantes com clearcoat
-				rtex = GData.make_roughness_tex_from_image(img, 0.20, 0.82, true, 256)
-			if rtex != null:
-				m3d_cache[rk] = rtex
+		_keep_tex(k, _tex_of(k))
+		tex = m3d_cache.get(tk, null); ntex = m3d_cache.get(nk, null); rtex = m3d_cache.get(rk, null)
 	var mat := StandardMaterial3D.new()
 	mat.albedo_texture = tex
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
@@ -1204,6 +1223,7 @@ func make_car_node(c: Dictionary) -> Dictionary:
 
 	var mk: Variant = m3d_key(c["type"])
 	var mh: float = 0.0
+	var body_mi: MeshInstance3D = null
 	if mk != null:
 		var mi := MeshInstance3D.new()
 		mi.mesh = m3d_geo(mk)
@@ -1212,6 +1232,7 @@ func make_car_node(c: Dictionary) -> Dictionary:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		mi.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
 		inner.add_child(mi)
+		body_mi = mi
 		mh = float(GData.M3D[mk]["dims"][1]) * float(c["spec"]["len"])
 	else:
 		var mi := MeshInstance3D.new()
@@ -1222,42 +1243,45 @@ func make_car_node(c: Dictionary) -> Dictionary:
 		inner.add_child(mi)
 
 	var data: Dictionary = {"root": root, "piv": piv, "inner": inner, "mh": mh, "lb": null, "lbHide": false, "hl": [], "tl": [], "wheels": null}
-	# Rodas 3D animadas encaixadas nas medidas reais de cada modelo 3D (giro + esterço)
-	var L_w: float = float(c["spec"]["len"]); var W_w: float = float(c["spec"]["wid"])
-	var is_moto: bool = bool(c["spec"].get("moto", 0))
-	var wp: Variant = MODEL_WHEELS.get(str(mk), null) if mk != null else null
-	var wr_f: float = (float(wp[3]) * L_w) if wp != null else (L_w * 0.12 if is_moto else clampf(L_w * 0.070, 2.4, 3.5))
-	var wr_r: float = (float(wp[4]) * L_w) if wp != null else wr_f
-	var ww: float = (float(wp[5]) * L_w) if wp != null else (1.0 if is_moto else clampf(W_w * 0.085, 1.4, 2.2))
-	var wf_mesh: ArrayMesh = _make_wheel_mesh(wr_f, ww)
-	var wr_mesh: ArrayMesh = wf_mesh if absf(wr_r - wr_f) < 0.05 else _make_wheel_mesh(wr_r, ww)
-	var front_pivs: Array = []
-	var spin_meshes: Array = []
-	var add_wheel: Callable = func(wx: float, wy: float, wz: float, is_front: bool, w_msh: ArrayMesh) -> void:
-		var holder := Node3D.new()
-		holder.position = Vector3(wx, wy, wz)
-		inner.add_child(holder)
-		var wm := MeshInstance3D.new()
-		wm.mesh = w_msh
-		wm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		wm.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
-		holder.add_child(wm)
-		if is_front: front_pivs.append(holder)
-		spin_meshes.append(wm)
-	if is_moto:
-		var fx_m: float = (float(wp[0]) * L_w) if wp != null else (L_w * 0.34)
-		var rx_m: float = (float(wp[1]) * L_w) if wp != null else (-L_w * 0.34)
-		add_wheel.call(fx_m, wr_f, 0.0, true, wf_mesh)
-		add_wheel.call(rx_m, wr_r, 0.0, false, wr_mesh)
-	else:
-		var wf_x: float = (float(wp[0]) * L_w) if wp != null else (L_w * 0.30)
-		var wr_x: float = (float(wp[1]) * L_w) if wp != null else (-L_w * 0.30)
-		var wz_off: float = (float(wp[2]) * L_w - ww * 0.42) if wp != null else (W_w * 0.5 - ww * 0.55)
-		add_wheel.call(wf_x, wr_f, -wz_off, true, wf_mesh)
-		add_wheel.call(wf_x, wr_f, wz_off, true, wf_mesh)
-		add_wheel.call(wr_x, wr_r, -wz_off, false, wr_mesh)
-		add_wheel.call(wr_x, wr_r, wz_off, false, wr_mesh)
-	data["wheels"] = {"front": front_pivs, "spin": spin_meshes, "r": wr_f}
+	# Rodas que giram no próprio eixo, com o aro original de cada modelo
+	if body_mi != null: data["wh"] = wheels.attach(str(mk), body_mi, c["dead"])
+	if data.get("wh", null) == null:
+		# veículo sem modelo: rodas simples
+		var L_w: float = float(c["spec"]["len"]); var W_w: float = float(c["spec"]["wid"])
+		var is_moto: bool = bool(c["spec"].get("moto", 0))
+		var wp: Variant = MODEL_WHEELS.get(str(mk), null) if mk != null else null
+		var wr_f: float = (float(wp[3]) * L_w) if wp != null else (L_w * 0.12 if is_moto else clampf(L_w * 0.070, 2.4, 3.5))
+		var wr_r: float = (float(wp[4]) * L_w) if wp != null else wr_f
+		var ww: float = (float(wp[5]) * L_w) if wp != null else (1.0 if is_moto else clampf(W_w * 0.085, 1.4, 2.2))
+		var wf_mesh: ArrayMesh = _make_wheel_mesh(wr_f, ww)
+		var wr_mesh: ArrayMesh = wf_mesh if absf(wr_r - wr_f) < 0.05 else _make_wheel_mesh(wr_r, ww)
+		var front_pivs: Array = []
+		var spin_meshes: Array = []
+		var add_wheel: Callable = func(wx: float, wy: float, wz: float, is_front: bool, w_msh: ArrayMesh) -> void:
+			var holder := Node3D.new()
+			holder.position = Vector3(wx, wy, wz)
+			inner.add_child(holder)
+			var wm := MeshInstance3D.new()
+			wm.mesh = w_msh
+			wm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wm.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
+			holder.add_child(wm)
+			if is_front: front_pivs.append(holder)
+			spin_meshes.append(wm)
+		if is_moto:
+			var fx_m: float = (float(wp[0]) * L_w) if wp != null else (L_w * 0.34)
+			var rx_m: float = (float(wp[1]) * L_w) if wp != null else (-L_w * 0.34)
+			add_wheel.call(fx_m, wr_f, 0.0, true, wf_mesh)
+			add_wheel.call(rx_m, wr_r, 0.0, false, wr_mesh)
+		else:
+			var wf_x: float = (float(wp[0]) * L_w) if wp != null else (L_w * 0.30)
+			var wr_x: float = (float(wp[1]) * L_w) if wp != null else (-L_w * 0.30)
+			var wz_off: float = (float(wp[2]) * L_w - ww * 0.42) if wp != null else (W_w * 0.5 - ww * 0.55)
+			add_wheel.call(wf_x, wr_f, -wz_off, true, wf_mesh)
+			add_wheel.call(wf_x, wr_f, wz_off, true, wf_mesh)
+			add_wheel.call(wr_x, wr_r, -wz_off, false, wr_mesh)
+			add_wheel.call(wr_x, wr_r, wz_off, false, wr_mesh)
+		data["wheels"] = {"front": front_pivs, "spin": spin_meshes, "r": wr_f}
 	if c["spec"].get("police", 0) and not c["dead"]:
 		var tall: bool = c["type"] == "blindado"
 		var bar: Variant = MODEL_BAR.get(mk, null) if mk != null else null
