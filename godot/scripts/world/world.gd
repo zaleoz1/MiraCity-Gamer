@@ -122,11 +122,15 @@ var DK: PackedFloat32Array = PackedFloat32Array()
 var DEM: PackedFloat32Array = PackedFloat32Array()
 var RIVERS: Array = []
 var BRIDGES: Array = []
+var BUMPS: Array = []
+var _bump_grid: Dictionary = {}
+const BUMP_CELL: float = 160.0
 # Pontes: espessura da laje, largura da calçada e altura do meio-fio (o desenho e a física usam os mesmos números)
 const DECK_T: float = 8.0
 const WALK_W: float = 16.0
 const CURB_H: float = 3.2
 var HG0: PackedFloat32Array = PackedFloat32Array() # relevo antes de escavar os rios
+var HG_CITY_DELTA: PackedFloat32Array = PackedFloat32Array() # deslocamento vertical aplicado por _sculpt_city_slopes()
 var CD: PackedFloat32Array = PackedFloat32Array()  # distância de cada ponto da grade até a margem
 var NB: PackedByteArray = PackedByteArray()        # quadrados onde não se constrói (leito, margem e pontes)
 var BFL: PackedByteArray = PackedByteArray()       # células da grade com tabuleiro de ponte
@@ -843,10 +847,48 @@ func deck_h(x: float, y: float) -> float:
 			h = lerpf(q[2], q[5], t) + (CURB_H if walk else 1.2)
 	return h
 
-# Altura onde se pisa: o tabuleiro da ponte ou o chão
+# Elevação de lombadas (quebra-molas) no ponto (x, y) — O(1) via grade espacial
+func bump_h(x: float, y: float) -> float:
+	if _bump_grid.is_empty(): return 0.0
+	var key: int = int(floor(x / BUMP_CELL)) * 10000 + int(floor(y / BUMP_CELL))
+	var L: Variant = _bump_grid.get(key, null)
+	if L == null: return 0.0
+	var bh: float = 0.0
+	for b in L:
+		var rx: float = x - float(b["x"]); var ry: float = y - float(b["y"])
+		var dx: float = float(b["dx"]); var dy: float = float(b["dy"])
+		var u: float = rx * dx + ry * dy
+		var hl: float = float(b["hl"])
+		if absf(u) >= hl: continue
+		var v: float = -rx * dy + ry * dx
+		if absf(v) >= float(b["hw"]): continue
+		var h_cur: float = float(b["h"]) * 0.5 * (1.0 + cos((u / hl) * PI))
+		if h_cur > bh: bh = h_cur
+	return bh
+
+# Detecta se há lombada à frente do veículo (para o tráfego NPC reduzir velocidade)
+func bump_ahead(x: float, y: float, fx: float, fy: float, max_d: float = 85.0) -> bool:
+	if _bump_grid.is_empty(): return false
+	var cx: float = x + fx * (max_d * 0.5); var cy: float = y + fy * (max_d * 0.5)
+	var gx0: int = int(floor((cx - max_d) / BUMP_CELL)); var gx1: int = int(floor((cx + max_d) / BUMP_CELL))
+	var gy0: int = int(floor((cy - max_d) / BUMP_CELL)); var gy1: int = int(floor((cy + max_d) / BUMP_CELL))
+	for gx in range(gx0, gx1 + 1):
+		for gy in range(gy0, gy1 + 1):
+			var L: Variant = _bump_grid.get(gx * 10000 + gy, null)
+			if L == null: continue
+			for b in L:
+				var rx: float = float(b["x"]) - x; var ry: float = float(b["y"]) - y
+				var fwd: float = rx * fx + ry * fy
+				if fwd < -12.0 or fwd > max_d: continue
+				var lat: float = absf(-rx * fy + ry * fx)
+				if lat < float(b["hw"]) + 10.0:
+					return true
+	return false
+
+# Altura onde se pisa: o tabuleiro da ponte ou o chão (+ lombadas)
 func surf_h(x: float, y: float) -> float:
 	var d: float = deck_h(x, y)
-	return ground_h(x, y) if d == -INF else d
+	return (ground_h(x, y) + bump_h(x, y)) if d == -INF else d
 
 func _h0(x: float, y: float) -> float:
 	var fx: float = clampf(x / HGS, 0.0, float(HGW) - 1.001)
@@ -911,8 +953,14 @@ func build_terrain() -> void:
 			rpts.append([S[i][0], S[i][1], hs[i]])
 		RIVERS.append({"pts": rpts, "hw": hw, "depth": depth, "lvl": lvl, "k": wk})
 
-	# a ladeira da Rui Barbosa vem antes: o rio é escavado sobre o relevo final
+	# a ladeira da Rui Barbosa e demais subidas/planos vêm antes: o rio é escavado sobre o relevo final
 	_sculpt_rui_barbosa_slope()
+	var hg_pre_city: PackedFloat32Array = HG.duplicate()
+	_sculpt_city_slopes()
+	HG_CITY_DELTA = PackedFloat32Array()
+	HG_CITY_DELTA.resize(HG.size())
+	for k in range(HG.size()):
+		HG_CITY_DELTA[k] = HG[k] - hg_pre_city[k]
 	_carve_rivers()
 
 func _carve_rivers() -> void:
@@ -1062,6 +1110,278 @@ func _sculpt_rui_barbosa_slope() -> void:
 				h_tgt = h_top
 			var idx: int = row + i
 			HG[idx] = lerpf(HG[idx], h_tgt, w_tot)
+
+func _collect_road_segs(street_name: String, filter: Callable = Callable()) -> Array:
+	var segs: Array = []
+	var has_filter: bool = filter.is_valid()
+	for e in RG["edges"]:
+		if str(e.get("name", "")) != street_name:
+			continue
+		var pts: Array = e["pts"]
+		for k in range(1, pts.size()):
+			var ax: float = float(pts[k - 1][0]); var ay: float = float(pts[k - 1][1])
+			var bx: float = float(pts[k][0]); var by: float = float(pts[k][1])
+			if has_filter and not bool(filter.call(ax, ay, bx, by)):
+				continue
+			segs.append([ax, ay, bx, by])
+	return segs
+
+func _sculpt_flat_corridor(segs: Array, h_tgt: float, flat_half: float = 86.0, blend_r: float = 260.0) -> void:
+	if segs.is_empty():
+		return
+	var min_x: float = INF; var max_x: float = -INF
+	var min_y: float = INF; var max_y: float = -INF
+	for sg in segs:
+		var ax: float = float(sg[0]); var ay: float = float(sg[1])
+		var bx: float = float(sg[2]); var by: float = float(sg[3])
+		min_x = minf(min_x, minf(ax, bx)); max_x = maxf(max_x, maxf(ax, bx))
+		min_y = minf(min_y, minf(ay, by)); max_y = maxf(max_y, maxf(ay, by))
+
+	var i0: int = maxi(0, int(floor((min_x - blend_r) / HGS)))
+	var i1: int = mini(HGW - 1, int(ceil((max_x + blend_r) / HGS)))
+	var j0: int = maxi(0, int(floor((min_y - blend_r) / HGS)))
+	var j1: int = mini(HGH - 1, int(ceil((max_y + blend_r) / HGS)))
+	var span_inv: float = 1.0 / maxf(blend_r - flat_half, 1.0)
+	var blend_r2: float = blend_r * blend_r
+
+	for j in range(j0, j1 + 1):
+		var wy: float = float(j) * HGS
+		var row: int = j * HGW
+		for i in range(i0, i1 + 1):
+			var wx: float = float(i) * HGS
+			var bd2: float = blend_r2
+			for sg in segs:
+				var ax: float = float(sg[0]); var ay: float = float(sg[1])
+				var bx: float = float(sg[2]); var by: float = float(sg[3])
+				var sdx: float = bx - ax; var sdy: float = by - ay
+				var l2: float = sdx * sdx + sdy * sdy
+				var u: float = clampf(((wx - ax) * sdx + (wy - ay) * sdy) / l2 if l2 > 1e-6 else 0.0, 0.0, 1.0)
+				var d2: float = GMath.dist2(wx, wy, ax + sdx * u, ay + sdy * u)
+				if d2 < bd2:
+					bd2 = d2
+			if bd2 >= blend_r2:
+				continue
+			var d_road: float = sqrt(bd2)
+			var w_lat: float = 1.0
+			if d_road > flat_half:
+				var lt: float = clampf((d_road - flat_half) * span_inv, 0.0, 1.0)
+				w_lat = 1.0 - lt * lt * (3.0 - 2.0 * lt)
+			if w_lat <= 0.0001:
+				continue
+			var idx: int = row + i
+			HG[idx] = lerpf(HG[idx], h_tgt, w_lat)
+
+func _sculpt_ramp_corridor(
+	segs: Array,
+	x0: float, y0: float,
+	x1: float, y1: float,
+	h_base: float, h_top: float,
+	keep_flat_after: bool = false,
+	flat_half: float = 86.0,
+	blend_r: float = 280.0,
+	fade_before: float = 150.0,
+	fade_after: float = 200.0
+) -> void:
+	if segs.is_empty():
+		return
+	var dx: float = x1 - x0; var dy: float = y1 - y0
+	var L: float = sqrt(dx * dx + dy * dy)
+	if L < 1.0:
+		return
+	var ux: float = dx / L; var uy: float = dy / L
+
+	var min_x: float = INF; var max_x: float = -INF
+	var min_y: float = INF; var max_y: float = -INF
+	var max_s: float = L
+	for sg in segs:
+		var ax: float = float(sg[0]); var ay: float = float(sg[1])
+		var bx: float = float(sg[2]); var by: float = float(sg[3])
+		min_x = minf(min_x, minf(ax, bx)); max_x = maxf(max_x, maxf(ax, bx))
+		min_y = minf(min_y, minf(ay, by)); max_y = maxf(max_y, maxf(ay, by))
+		if keep_flat_after:
+			var sa: float = (ax - x0) * ux + (ay - y0) * uy
+			var sb: float = (bx - x0) * ux + (by - y0) * uy
+			max_s = maxf(max_s, maxf(sa, sb))
+
+	var i0: int = maxi(0, int(floor((min_x - blend_r) / HGS)))
+	var i1: int = mini(HGW - 1, int(ceil((max_x + blend_r) / HGS)))
+	var j0: int = maxi(0, int(floor((min_y - blend_r) / HGS)))
+	var j1: int = mini(HGH - 1, int(ceil((max_y + blend_r) / HGS)))
+	var span_inv: float = 1.0 / maxf(blend_r - flat_half, 1.0)
+	var blend_r2: float = blend_r * blend_r
+
+	for j in range(j0, j1 + 1):
+		var wy: float = float(j) * HGS
+		var row: int = j * HGW
+		for i in range(i0, i1 + 1):
+			var wx: float = float(i) * HGS
+			var bd2: float = blend_r2
+			for sg in segs:
+				var ax: float = float(sg[0]); var ay: float = float(sg[1])
+				var bx: float = float(sg[2]); var by: float = float(sg[3])
+				var sdx: float = bx - ax; var sdy: float = by - ay
+				var l2: float = sdx * sdx + sdy * sdy
+				var u: float = clampf(((wx - ax) * sdx + (wy - ay) * sdy) / l2 if l2 > 1e-6 else 0.0, 0.0, 1.0)
+				var d2: float = GMath.dist2(wx, wy, ax + sdx * u, ay + sdy * u)
+				if d2 < bd2:
+					bd2 = d2
+			if bd2 >= blend_r2:
+				continue
+			var d_road: float = sqrt(bd2)
+			var w_lat: float = 1.0
+			if d_road > flat_half:
+				var lt: float = clampf((d_road - flat_half) * span_inv, 0.0, 1.0)
+				w_lat = 1.0 - lt * lt * (3.0 - 2.0 * lt)
+
+			var s: float = (wx - x0) * ux + (wy - y0) * uy
+			var w_lon: float = 1.0
+			if s < 0.0:
+				var bt: float = clampf((-s) / maxf(fade_before, 1.0), 0.0, 1.0)
+				w_lon = 1.0 - bt * bt * (3.0 - 2.0 * bt)
+			elif s > max_s:
+				var et: float = clampf((s - max_s) / maxf(fade_after, 1.0), 0.0, 1.0)
+				w_lon = 1.0 - et * et * (3.0 - 2.0 * et)
+
+			var w_tot: float = w_lat * w_lon
+			if w_tot <= 0.0001:
+				continue
+			var h_tgt: float
+			if s <= 0.0:
+				h_tgt = h_base
+			elif s < L:
+				h_tgt = lerpf(h_base, h_top, _smooth_ramp(s / L))
+			else:
+				h_tgt = h_top
+			var idx: int = row + i
+			HG[idx] = lerpf(HG[idx], h_tgt, w_tot)
+
+func _sculpt_city_slopes() -> void:
+	# 1) Travessa Menino Jesus: trecho plano
+	var segs_mj: Array = _collect_road_segs("Travessa Menino Jesus")
+	var h_mj: float = ground_h(27929.0, 14795.0)
+	_sculpt_flat_corridor(segs_mj, h_mj, 82.0, 230.0)
+
+	# 2) Travessa Rui Barbosa: subida saindo da Travessa Menino Jesus até a Rua Rui Barbosa
+	var segs_trb: Array = _collect_road_segs("Travessa Rui Barbosa")
+	var h_trb_base: float = ground_h(26670.0, 14275.0)
+	var h_trb_top: float = maxf(ground_h(25477.0, 14194.0), h_trb_base + 75.0)
+	_sculpt_ramp_corridor(
+		segs_trb,
+		26670.0, 14275.0,
+		25477.0, 14194.0,
+		h_trb_base, h_trb_top,
+		false, 76.0, 220.0, 110.0, 95.0
+	)
+
+	# 3) Travessa Santa Rita: chegada na Rua Rui Barbosa é subida (trecho leste mantém nível plano)
+	var segs_sr_flat: Array = _collect_road_segs("Travessa Santa Rita", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return minf(ax, bx) >= 26600.0
+	)
+	_sculpt_flat_corridor(segs_sr_flat, h_mj, 76.0, 210.0)
+	var segs_sr_up: Array = _collect_road_segs("Travessa Santa Rita", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return minf(ax, bx) < 26720.0 and maxf(ax, bx) >= 25200.0
+	)
+	var h_sr_base: float = ground_h(26677.0, 14663.0)
+	var h_sr_top: float = maxf(ground_h(25144.0, 14761.0), h_sr_base + 115.0)
+	_sculpt_ramp_corridor(
+		segs_sr_up,
+		26677.0, 14663.0,
+		25144.0, 14761.0,
+		h_sr_base, h_sr_top,
+		false, 76.0, 220.0, 120.0, 95.0
+	)
+
+	# 4) Avenida Conselheiro Yedo Lobão (3805m,973m -> 4251m,903m) + Rua Professor Francisco Câmara:
+	#    ambas sobem até o encontro com a Rua da Chapada, onde o terreno fica plano
+	var h_yedo_base: float = ground_h(38050.0, 9730.0)
+	var h_fc_base: float = ground_h(34311.0, 14069.0)
+	var h_chapada: float = maxf(maxf(h_yedo_base + 215.0, h_fc_base + 175.0), 255.0)
+
+	var segs_yedo: Array = _collect_road_segs("Avenida Conselheiro Yedo Lobão", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return maxf(ax, bx) >= 37500.0
+	)
+	_sculpt_ramp_corridor(
+		segs_yedo,
+		38050.0, 9730.0,
+		42510.0, 9030.0,
+		h_yedo_base, h_chapada,
+		true, 102.0, 360.0, 180.0, 220.0
+	)
+
+	var segs_fc: Array = _collect_road_segs("Rua Professor Francisco Câmara")
+	_sculpt_ramp_corridor(
+		segs_fc,
+		34311.0, 14069.0,
+		42578.0, 9054.0,
+		h_fc_base, h_chapada,
+		true, 102.0, 360.0, 180.0, 220.0
+	)
+
+	var segs_chapada: Array = _collect_road_segs("Rua da Chapada")
+	segs_chapada.append([42578.0, 9054.0, 42665.0, 9087.0])
+	_sculpt_flat_corridor(segs_chapada, h_chapada, 108.0, 380.0)
+
+	# 5) Rua dos Arcanjos até Rua Alto Alegre + corredor de (3196m, 1603m) até (3128m, 1807m): subidas
+	var h_arc_w0: float = ground_h(30812.0, 15614.0)
+	var h_arc_e0: float = ground_h(31960.0, 16030.0)
+	var h_arc_top: float = maxf(maxf(h_arc_w0 + 170.0, h_arc_e0 + 160.0), maxf(ground_h(31303.0, 18127.0), 248.0))
+
+	var segs_arc_w: Array = _collect_road_segs("Rua dos Arcanjos", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return maxf(ax, bx) <= 31350.0
+	)
+	_sculpt_ramp_corridor(
+		segs_arc_w,
+		30812.0, 15614.0,
+		31303.0, 18127.0,
+		h_arc_w0, h_arc_top,
+		false, 84.0, 250.0, 140.0, 170.0
+	)
+
+	var segs_arc_e: Array = _collect_road_segs("Rua dos Arcanjos", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return minf(ax, bx) >= 31300.0
+	)
+	for sg in _collect_road_segs("Praça Getúlio Vargas", func(ax: float, ay: float, bx: float, by: float) -> bool:
+		return maxf(ax, bx) <= 32020.0 and minf(ay, by) >= 15950.0
+	):
+		segs_arc_e.append(sg)
+	segs_arc_e.append([31338.0, 18037.0, 31303.0, 18127.0])
+	segs_arc_e.append([31960.0, 16030.0, 31280.0, 18070.0])
+	_sculpt_ramp_corridor(
+		segs_arc_e,
+		31960.0, 16030.0,
+		31280.0, 18070.0,
+		h_arc_e0, h_arc_top,
+		false, 86.0, 260.0, 140.0, 170.0
+	)
+
+	# Travessa transversal da Rua dos Arcanjos (31000,16972 -> 31682,17156): conecta os dois ramos sem degrau
+	var segs_arc_mid: Array = _collect_road_segs("Rua dos Arcanjos", func(ax: float, _ay: float, bx: float, _by: float) -> bool:
+		return minf(ax, bx) < 31200.0 and maxf(ax, bx) > 31500.0
+	)
+	var h_mid_w: float = ground_h(31000.0, 16972.0)
+	var h_mid_e: float = ground_h(31682.0, 17156.0)
+	_sculpt_ramp_corridor(
+		segs_arc_mid,
+		31000.0, 16972.0,
+		31682.0, 17156.0,
+		h_mid_w, h_mid_e,
+		false, 74.0, 180.0, 70.0, 70.0
+	)
+
+	# 6) Rua do Boné de (3227m, 2102m) até (3021m, 2093m): subida rumo ao Alto do Bode
+	var segs_bone: Array = _collect_road_segs("Rua do Boné", func(ax: float, ay: float, bx: float, by: float) -> bool:
+		return minf(ax, bx) <= 32400.0 and maxf(ay, by) <= 21400.0
+	)
+	segs_bone.append([32270.0, 21020.0, 30210.0, 20930.0])
+	var h_bone_base: float = ground_h(32270.0, 21020.0)
+	var h_bone_top: float = maxf(h_bone_base + 165.0, 285.0)
+	_sculpt_ramp_corridor(
+		segs_bone,
+		32270.0, 21020.0,
+		30210.0, 20930.0,
+		h_bone_base, h_bone_top,
+		true, 88.0, 300.0, 150.0, 240.0
+	)
 
 # Distância até a margem mais próxima (negativa dentro do rio) e nível da água ali
 func shore(x: float, y: float) -> Vector2:
@@ -1770,6 +2090,7 @@ func gen_world() -> void:
 		a["bld"] = b
 
 	gen_places(area_polys, rng)
+	build_speed_bumps()
 
 	# praça principal: igreja e árvores
 	var pz: Variant = null
@@ -1853,6 +2174,42 @@ func gen_world() -> void:
 								tiles[ty * MW + tx] = GMath.TB
 				a_val += 92.0
 
+	# Supermercado Pais & Filhos (esquina da Rua Rui Barbosa x Travessa Santa Rita, canto frontal em 2512m, 1469m)
+	var sm_cx: float = 25100.4; var sm_cy: float = 14549.6
+	var sm_ux: float = 0.5247; var sm_uy: float = -0.8513 # +X local (NE ao longo da Rua Rui Barbosa)
+	var sm_zx: float = 0.8513; var sm_zy: float = 0.5247  # +Z local (SE frente voltada para Rua Rui Barbosa)
+	var sm_to_w: Callable = func(lx: float, lz: float) -> Array:
+		return [sm_cx + sm_ux * lx + sm_zx * lz, sm_cy + sm_uy * lx + sm_zy * lz]
+	# Bloco sólido da loja (z = -86..+55) deixando a varanda coberta frontal (z = +55..+86) caminhável entre as colunas
+	var sm_solid_poly: Array = [
+		sm_to_w.call(-106.0, 55.0),
+		sm_to_w.call(106.0, 55.0),
+		sm_to_w.call(106.0, -86.0),
+		sm_to_w.call(-106.0, -86.0),
+	]
+	var sm_ang: float = atan2(sm_uy, sm_ux)
+	var sm_boxes: Array = []
+	for col_x in [-103.0, -51.5, 0.0, 51.5, 103.0]:
+		var cp: Array = sm_to_w.call(float(col_x), 83.2)
+		sm_boxes.append([cp[0], cp[1], sm_ang, 3.0, 3.0, 1])
+	var fp: Array = sm_to_w.call(-104.2, 87.0) # floreira da esquina
+	sm_boxes.append([fp[0], fp[1], sm_ang, 6.4, 5.6, 1])
+	var sm_lot_poly: Array = [
+		[25175.0, 14695.0], [25251.0, 14494.0], [25068.0, 14409.0], [24970.0, 14608.0]
+	]
+	raster_poly(sm_solid_poly, func(idx: int):
+		if tiles[idx] != GMath.TW:
+			tiles[idx] = GMath.TB
+	)
+	PROPS.append({
+		"k": "supermercado_pais_filhos",
+		"x": sm_cx, "y": sm_cy,
+		"rot_y": atan2(sm_zx, sm_ux),
+		"fl_x": 25118.0, "fl_y": 14685.0,
+		"poly": sm_solid_poly,
+		"boxes": sm_boxes,
+	})
+
 	# casas e prédios reais (Google Open Buildings via Overture Maps)
 	var used_b: int = 0
 	var skip_b: int = 0
@@ -1868,6 +2225,13 @@ func gen_world() -> void:
 			continue
 		var Pfit: Variant = fit_to_street(P)
 		if Pfit == null:
+			skip_b += 1
+			continue
+		var bx_c: float = 0.0; var by_c: float = 0.0
+		for pt in Pfit:
+			bx_c += float(pt[0]); by_c += float(pt[1])
+		bx_c /= float(Pfit.size()); by_c /= float(Pfit.size())
+		if GMath.in_poly(bx_c, by_c, sm_lot_poly):
 			skip_b += 1
 			continue
 		var counts: Array = [0, 0, 0] # tot, road, taken
@@ -2313,6 +2677,96 @@ func _find_area(arr: Array, pred: Callable) -> Variant:
 		if pred.call(a):
 			return a
 	return null
+
+func build_speed_bumps() -> void:
+	BUMPS.clear()
+	_bump_grid.clear()
+	var edges: Array = RG["edges"]
+	if edges.is_empty():
+		return
+
+	const HL: float = 10.5 # meia extensão ao longo da via (2,1 m total)
+	const BH: float = 1.85 # altura central da lombada (~18,5 cm)
+	const MIN_SP2: float = 420.0 * 420.0
+
+	var try_add: Callable = func(ei: int, s_want: float) -> bool:
+		var e: Dictionary = edges[ei]
+		if e["s"] == 2 or e["bridge"] or float(e["len"]) < 230.0:
+			return false
+		var s: float = clampf(s_want, 95.0, float(e["len"]) - 95.0)
+		var p: Dictionary = point_at(e, s)
+		var px: float = float(p["x"]); var py: float = float(p["y"])
+		var dx: float = float(p["dx"]); var dy: float = float(p["dy"])
+		if deck_h(px, py) != -INF or shore(px, py).x < 45.0:
+			return false
+		for ob in BUMPS:
+			if GMath.dist2(px, py, float(ob["x"]), float(ob["y"])) < MIN_SP2:
+				return false
+		var hw: float = maxf(24.0, float(e["hw"]) * 0.94)
+		# Posiciona a placa A-18 (Lombada) na calçada direita da via, fora da pista e de prédios
+		var sx: float = px - dy * (float(e["hw"]) + 9.0)
+		var sy: float = py + dx * (float(e["hw"]) + 9.0)
+		var sign_ok: bool = true
+		var st_t: int = tile_at(sx, sy)
+		if st_t == GMath.TW or st_t == GMath.TB or on_road(sx, sy, 2.0):
+			sx = px + dy * (float(e["hw"]) + 9.0)
+			sy = py - dx * (float(e["hw"]) + 9.0)
+			st_t = tile_at(sx, sy)
+			if st_t == GMath.TW or st_t == GMath.TB or on_road(sx, sy, 2.0):
+				sign_ok = false
+		var b: Dictionary = {
+			"x": px, "y": py, "dx": dx, "dy": dy,
+			"hw": hw, "hl": HL, "h": BH, "ei": ei,
+			"sign_ok": sign_ok, "sx": sx, "sy": sy,
+		}
+		BUMPS.append(b)
+		var pad: float = maxf(hw, HL) + 8.0
+		var gx0: int = int(floor((px - pad) / BUMP_CELL)); var gx1: int = int(floor((px + pad) / BUMP_CELL))
+		var gy0: int = int(floor((py - pad) / BUMP_CELL)); var gy1: int = int(floor((py + pad) / BUMP_CELL))
+		for gx in range(gx0, gx1 + 1):
+			for gy in range(gy0, gy1 + 1):
+				var key: int = gx * 10000 + gy
+				if not _bump_grid.has(key): _bump_grid[key] = []
+				_bump_grid[key].append(b)
+		return true
+
+	# 1) Pontos prioritários: escolas, hospital, delegacia, praça, mercado, supermercado da esquina e principais acessos
+	var targets: Array = [
+		[25120.0, 14690.0], # Supermercado Pais & Filhos (Rua Rui Barbosa)
+		[25850.0, 13450.0], # Rua Rui Barbosa (meio da subida)
+		[37850.0, 9620.0],  # Av. Conselheiro Yedo Lobão (antes da subida)
+		[43150.0, 9320.0],  # Rua da Chapada (Vila Cabral)
+		[35600.0, 12980.0], # Rua Professor Francisco Câmara
+		[31050.0, 17100.0], # Rua dos Arcanjos
+		[31650.0, 21100.0], # Rua do Boné
+		[27600.0, 14600.0], # Travessa Menino Jesus
+		[31750.0, 7200.0],  # Muriçoca (Av. Conselheiro Yedo Lobão)
+		[22200.0, 11850.0], # Bairro Estrela
+		[22100.0, 14800.0], # Bairro Novo
+		[29600.0, 21700.0], # Alto do Bode
+		[34400.0, 24100.0], # Boné
+	]
+	for k in ["escola", "hosp", "pol", "park", "market", "safe", "posto", "bank"]:
+		if PLACES.has(k):
+			targets.append([float(PLACES[k]["x"]), float(PLACES[k]["y"])])
+	for poi in GData.OSMD.get("pois", []):
+		if str(poi[0]) == "school" or str(poi[0]) == "hospital":
+			targets.append([float(poi[2]), float(poi[3])])
+
+	for pt in targets:
+		var nr: Variant = nearest_road(float(pt[0]), float(pt[1]), 340.0, func(e): return e["s"] != 2 and not e["bridge"] and float(e["len"]) >= 230.0)
+		if nr != null:
+			try_add.call(int(nr["e"]), float(nr["s"]))
+
+	# 2) Completa cobertura equilibrada nas principais avenidas urbanas asfaltadas/calçadas
+	for i in range(edges.size()):
+		if BUMPS.size() >= 28:
+			break
+		var e: Dictionary = edges[i]
+		if not e["urban"] or not e["main"] or e["s"] == 2 or e["bridge"] or float(e["len"]) < 420.0:
+			continue
+		if GMath.hash2(i * 37, int(e["len"])) < 0.45:
+			try_add.call(i, float(e["len"]) * 0.5)
 
 # ---------- pontos livres / spawn ----------
 func free_spot(x: float, y: float, max_r: float = 400.0) -> Dictionary:

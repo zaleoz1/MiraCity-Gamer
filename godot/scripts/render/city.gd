@@ -10,6 +10,14 @@ const TREE_N: float = 420.0
 const TREE_F: float = 1000.0
 const CAP_N: int = 48
 const CAP_F: int = 160
+# Lote da esquina Rua Rui Barbosa x Travessa Santa Rita (substituído pelo Supermercado Pais & Filhos 3D)
+const _CUSTOM_CHUNK: int = 39022
+var _custom_lot: PackedVector2Array = PackedVector2Array([
+	Vector2(25175.0, 14695.0),
+	Vector2(25251.0, 14494.0),
+	Vector2(25068.0, 14409.0),
+	Vector2(24970.0, 14608.0),
+])
 
 var ready_ok: bool = false
 var mats: Dictionary = {}        # opaco, copia, folha, vidro, brilho
@@ -24,6 +32,43 @@ var _trees: Array = []           # [{near, far}] por espécie
 var _tree_grid: Dictionary = {}
 var _sig: Dictionary = {}
 var _night: float = -1.0
+var _hg: PackedFloat32Array = PackedFloat32Array()
+var _hg_delta: PackedFloat32Array = PackedFloat32Array()
+var _dk: PackedFloat32Array = PackedFloat32Array()
+var _hgw: int = 0
+var _hgh: int = 0
+var _hgs: float = 40.0
+
+func set_terrain(wrld: Variant) -> void:
+	_hg = wrld.HG.duplicate()
+	_hg_delta = wrld.HG_CITY_DELTA.duplicate()
+	_dk = wrld.DK.duplicate()
+	_hgw = int(wrld.HGW)
+	_hgh = int(wrld.HGH)
+	_hgs = float(wrld.HGS)
+
+func _sample_grid(arr: PackedFloat32Array, wx: float, wz: float) -> float:
+	if arr.is_empty() or _hgw <= 1 or _hgh <= 1:
+		return 0.0
+	var fx: float = clampf(wx / _hgs, 0.0, float(_hgw) - 1.001)
+	var fy: float = clampf(wz / _hgs, 0.0, float(_hgh) - 1.001)
+	var x0: int = int(fx); var y0: int = int(fy)
+	var tx: float = fx - float(x0); var ty: float = fy - float(y0)
+	var i: int = y0 * _hgw + x0
+	return (arr[i] * (1.0 - tx) + arr[i + 1] * tx) * (1.0 - ty) + (arr[i + _hgw] * (1.0 - tx) + arr[i + _hgw + 1] * tx) * ty
+
+func _delta_h_m(wx: float, wz: float) -> float:
+	return _sample_grid(_hg_delta, wx, wz) * 0.1
+
+func _ground_h_m(wx: float, wz: float) -> float:
+	return _sample_grid(_hg, wx, wz) * 0.1
+
+func _on_bridge(wx: float, wz: float) -> bool:
+	if _dk.is_empty() or _hgw <= 0 or _hgh <= 0:
+		return false
+	var i: int = clampi(int(round(wx / _hgs)), 0, _hgw - 1)
+	var j: int = clampi(int(round(wz / _hgs)), 0, _hgh - 1)
+	return _dk[j * _hgw + i] > 1.0
 
 func setup() -> bool:
 	if OS.has_feature("mobile") or not FileAccess.file_exists(DIR + "city_far.pack"): return false
@@ -63,19 +108,68 @@ func _read(t: String, nome: String) -> Dictionary:
 	if oe != null:
 		var fo := FileAccess.open(DIR + "city_objs.pack", FileAccess.READ); fo.seek(int(_base["o"]) + int(oe[0])); var to: int = fo.get_32()
 		r["obj"] = JSON.parse_string(fo.get_buffer(int(oe[1]) - 4).decompress(to, FileAccess.COMPRESSION_ZSTD).get_string_from_utf8()); r["part"] = {}
-	for s in h["s"]: r["meshes"][s["g"]] = _surface(b, o, s, r["obj"]["s"].get(s["g"], []) if oe != null else [], r.get("part", {}))
-	if h.has("sol"): r["sol"] = b.slice(o + int(h["sol"][0]), o + int(h["sol"][0]) + int(h["sol"][1]) * 4).to_float32_array()
+	var is_chunk: bool = nome.begins_with("f_") or nome.begins_with("n_")
+	var chunk_k: int = int(nome.substr(2)) if is_chunk else -1
+	var ox: float = float(int(chunk_k / 1000)) * GMath.CHP if is_chunk else 0.0
+	var oz: float = float(chunk_k % 1000) * GMath.CHP if is_chunk else 0.0
+	var clip_lot: bool = (chunk_k == _CUSTOM_CHUNK)
+	var obj_dy := PackedFloat32Array()
+	if is_chunk and oe != null and not _hg.is_empty():
+		var olist: Array = r["obj"]["o"]
+		obj_dy.resize(olist.size())
+		obj_dy.fill(0.0)
+		for oi in range(olist.size()):
+			var q: Array = olist[oi]
+			var wx: float = ox + float(q[1]) * 10.0
+			var wz: float = oz + float(q[3]) * 10.0
+			if _on_bridge(wx, wz):
+				continue
+			var oid: String = str(q[0])
+			var dy_s: float = _delta_h_m(wx, wz)
+			var gh_m: float = _ground_h_m(wx, wz)
+			var dy_o: float = 0.0
+			# Postes e semáforos sempre acompanham exatamente o piso atual (corrige subidas novas e ladeiras)
+			if oid == "lamp_cobra_2" or oid == "signal_post":
+				if absf(dy_s) > 0.005 or absf(gh_m - float(q[2])) > 0.06:
+					dy_o = gh_m - float(q[2])
+			elif absf(dy_s) > 0.005:
+				dy_o = gh_m - float(q[2])
+			if absf(dy_o) > 0.0005:
+				obj_dy[oi] = dy_o
+				q[2] = float(q[2]) + dy_o
+	for s in h["s"]: r["meshes"][s["g"]] = _surface(b, o, s, r["obj"]["s"].get(s["g"], []) if oe != null else [], r.get("part", {}), is_chunk, clip_lot, ox, oz, obj_dy)
+	if h.has("sol"):
+		var sol_arr: PackedFloat32Array = b.slice(o + int(h["sol"][0]), o + int(h["sol"][0]) + int(h["sol"][1]) * 4).to_float32_array()
+		if clip_lot:
+			for si in range(0, sol_arr.size(), 6):
+				if Geometry2D.is_point_in_polygon(Vector2(sol_arr[si] * 10.0 + ox, sol_arr[si + 1] * 10.0 + oz), _custom_lot):
+					sol_arr[si] = -1e5; sol_arr[si + 1] = -1e5; sol_arr[si + 3] = 0.001; sol_arr[si + 4] = 0.001
+		r["sol"] = sol_arr
 	if h.has("i"):
 		var w: Dictionary = h["i"][1]; var tot: int = 0
 		for q in w: tot += int(w[q][1]) * 16
 		var fl := b.slice(o + int(h["i"][0]), o + int(h["i"][0]) + tot * 4).to_float32_array()
 		var d := {}
-		for q in w: d[q] = fl.slice(int(w[q][0]), int(w[q][0]) + int(w[q][1]) * 16)
+		for q in w:
+			var sl: PackedFloat32Array = fl.slice(int(w[q][0]), int(w[q][0]) + int(w[q][1]) * 16)
+			if is_chunk and not _hg_delta.is_empty() and not sl.is_empty():
+				for ii in range(0, sl.size(), 16):
+					var dy_i: float = _delta_h_m(sl[ii + 3] * 10.0, sl[ii + 11] * 10.0)
+					if absf(dy_i) > 0.0005:
+						sl[ii + 7] += dy_i
+			if clip_lot and not sl.is_empty():
+				var kept := PackedFloat32Array()
+				for ii in range(0, sl.size(), 16):
+					if not Geometry2D.is_point_in_polygon(Vector2(sl[ii + 3] * 10.0, sl[ii + 11] * 10.0), _custom_lot):
+						kept.append_array(sl.slice(ii, ii + 16))
+				sl = kept
+			if not sl.is_empty():
+				d[q] = sl
 		r["inst"] = d
 	return r
 
 ## solta: trechos [objeto, vértice, quantos, índice, quantos] guardados à parte para o objeto poder quebrar
-func _surface(b: PackedByteArray, o: int, s: Dictionary, solta: Array, part: Dictionary) -> ArrayMesh:
+func _surface(b: PackedByteArray, o: int, s: Dictionary, solta: Array, part: Dictionary, is_chunk: bool = false, clip_lot: bool = false, ox: float = 0.0, oz: float = 0.0, obj_dy: PackedFloat32Array = PackedFloat32Array()) -> ArrayMesh:
 	var n: int = int(s["n"]); var m: int = int(s["m"]); var k: float = 1.0 / float(s["k"])
 	var px: int = o + int(s["p"][0]); var py: int = o + int(s["p"][1]); var pz: int = o + int(s["p"][2])
 	var x: int = int(s["b"][0]); var y: int = int(s["b"][1]); var z: int = int(s["b"][2])
@@ -83,9 +177,40 @@ func _surface(b: PackedByteArray, o: int, s: Dictionary, solta: Array, part: Dic
 	for i in n:
 		x += b.decode_s16(px); y += b.decode_s16(py); z += b.decode_s16(pz); px += 2; py += 2; pz += 2
 		V[i] = Vector3(x * k, y * k, z * k)
+	if is_chunk and not _hg.is_empty():
+		var v_obj := PackedInt32Array()
+		if not obj_dy.is_empty() and not solta.is_empty():
+			v_obj.resize(n)
+			v_obj.fill(-1)
+			for q in solta:
+				var oi: int = int(q[0])
+				var v0: int = int(q[1])
+				var v1: int = mini(n, v0 + int(q[2]))
+				for vi in range(v0, v1):
+					v_obj[vi] = oi
+		var has_vobj: bool = not v_obj.is_empty()
+		for i in n:
+			var oi: int = v_obj[i] if has_vobj else -1
+			if oi >= 0:
+				var dy_o: float = obj_dy[oi]
+				if absf(dy_o) > 0.0005:
+					V[i].y += dy_o
+			else:
+				var dy_v: float = _delta_h_m(ox + V[i].x * 10.0, oz + V[i].z * 10.0)
+				if absf(dy_v) > 0.0005:
+					V[i].y += dy_v
 	var I := b.slice(o + int(s["i"]), o + int(s["i"]) + m * 4).to_int32_array()
 	var a: int = 0
 	for i in m: a += I[i]; I[i] = a
+	if clip_lot:
+		# Remove triângulos dos prédios genéricos no lote do Supermercado Pais & Filhos preservando offsets de solta
+		for ti in range(0, m - 2, 3):
+			var va: Vector3 = V[I[ti]]; var vb: Vector3 = V[I[ti + 1]]; var vc: Vector3 = V[I[ti + 2]]
+			var wx: float = ox + (va.x + vb.x + vc.x) * (10.0 / 3.0)
+			var wz: float = oz + (va.z + vb.z + vc.z) * (10.0 / 3.0)
+			if Geometry2D.is_point_in_polygon(Vector2(wx, wz), _custom_lot):
+				I[ti + 1] = I[ti]
+				I[ti + 2] = I[ti]
 	var A: Array = []; A.resize(Mesh.ARRAY_MAX)
 	A[Mesh.ARRAY_VERTEX] = V; A[Mesh.ARRAY_INDEX] = I
 	A[Mesh.ARRAY_CUSTOM0] = b.slice(o + int(s["a"]), o + int(s["a"]) + n * 4)

@@ -54,6 +54,9 @@ func rebuild_poles() -> void:
 		if float(b["h"]) > 0.0: _poly(b["poly"])
 	for p in w.PROPS:
 		if p.has("poly"): _poly(p["poly"])
+		if p.has("boxes"):
+			for bx in p["boxes"]:
+				_box(float(bx[0]), float(bx[1]), float(bx[2]), float(bx[3]), float(bx[4]), int(bx[5]))
 	for o in w.decor:
 		var tp: String = str(o.get("type", ""))
 		if tp == "lamp" or tp == "tlight": _circle(o["x"], o["y"], 2.0, 1)

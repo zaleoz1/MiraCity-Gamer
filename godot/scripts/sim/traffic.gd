@@ -493,6 +493,8 @@ func ai_traffic(c: Dictionary, dt: float) -> void:
 	var sp: float = c["spec"]["max"] * 0.88 if ai.get("flee", false) else ai["cruise"] * (1.9 if ai["panic"] > 0.0 else 1.0)
 	if ai["panic"] > 0.0: ai["panic"] -= dt
 	sp = curve_cap(c, sp)
+	if not ai.get("flee", false) and GState.world.bump_ahead(float(c["x"]), float(c["y"]), cos(float(c["a"])), sin(float(c["a"])), 85.0):
+		sp = minf(sp, 54.0)
 	c["blockedByPlayer"] = false; ai["why"] = ""
 	var ob: Variant = null if ai.get("flee", false) else scan_path(c, clampf(70.0 + c["speed"] * c["speed"] / (2.0 * TRF["BRK"]), 130.0, 330.0))
 	var jd: float = junction_stop(c, ob)

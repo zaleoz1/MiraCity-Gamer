@@ -30,6 +30,11 @@ var _truck_players: Array = []
 var _truck_streams: Array = []
 var _truck_gains: Array = []
 
+var _dog_stream: AudioStream = null
+var _dog_players: Array = []
+var _dog_timers: Array = []
+var _dog_idx: int = 0
+
 var _siren_phase: float = 0.0
 var _eng_freq: float = 50.0
 var _eng_cut: float = 380.0
@@ -76,6 +81,8 @@ func init_audio() -> void:
 		_music_players[s] = mp
 	# Players dedicados para músicas reais da pasta res://sound_truck/ (carros de som NPC na rua, sempre em loop contínuo)
 	_load_sound_truck_tracks()
+	# Som real de latido (res://sound_truck/cachorro.mp3)
+	_load_dog_bark_audio()
 	# Rádio online real (estilo ETS2 com estações públicas + streams customizados)
 	live_radio = MiradorLiveRadio.new()
 	add_child(live_radio)
@@ -139,6 +146,9 @@ func _load_sound_truck_tracks() -> void:
 				if clean.ends_with(".import"):
 					clean = clean.substr(0, clean.length() - 7)
 				var low: String = clean.to_lower()
+				if low.begins_with("cachorro"):
+					fname = dir.get_next()
+					continue
 				if (low.ends_with(".mp3") or low.ends_with(".ogg") or low.ends_with(".wav")) and not seen.has(clean):
 					seen[clean] = true
 					candidates.append("res://sound_truck/" + clean)
@@ -159,6 +169,55 @@ func _load_sound_truck_tracks() -> void:
 			tp.play()
 			_truck_players.append(tp)
 			_truck_gains.append(0.0)
+
+func _load_dog_bark_audio() -> void:
+	for dp in _dog_players:
+		if dp != null: dp.queue_free()
+	_dog_players.clear()
+	_dog_timers.clear()
+	_dog_stream = null
+	var st: AudioStream = _load_audio_file("res://sound_truck/cachorro.mp3")
+	if st != null:
+		if st is AudioStreamMP3:
+			st.loop = false
+		_dog_stream = st
+		for _i in range(2):
+			var dp := AudioStreamPlayer.new()
+			dp.bus = "SFX"
+			dp.stream = st
+			dp.volume_db = -80.0
+			add_child(dp)
+			_dog_players.append(dp)
+			_dog_timers.append(0.0)
+
+func _play_dog_bark(vol: float, angry: bool) -> bool:
+	if _dog_stream == null or _dog_players.is_empty():
+		return false
+	# Evita empilhar vários latidos ao mesmo tempo: escolhe um canal livre ou o mais antigo
+	var chosen: int = -1
+	for i in range(_dog_players.size()):
+		if not _dog_players[i].playing:
+			chosen = i
+			break
+	if chosen < 0:
+		if not angry:
+			return true # já há latidos tocando, não sobrecarrega com latido ocioso
+		chosen = _dog_idx
+		_dog_idx = (_dog_idx + 1) % _dog_players.size()
+	var dp: AudioStreamPlayer = _dog_players[chosen]
+	dp.volume_db = linear_to_db(clampf(vol * (1.25 if angry else 0.95), 0.001, 2.0))
+	dp.pitch_scale = GMath.rnd(0.96, 1.12) if angry else GMath.rnd(0.92, 1.06)
+	dp.play(0.0)
+	_dog_timers[chosen] = GMath.rnd(2.6, 4.2) if angry else GMath.rnd(1.3, 2.1)
+	return true
+
+func stop_dog_barks() -> void:
+	for i in range(_dog_players.size()):
+		var dp: AudioStreamPlayer = _dog_players[i]
+		if dp != null and dp.playing:
+			dp.stop()
+		if i < _dog_timers.size():
+			_dog_timers[i] = 0.0
 
 func _setup_buses() -> void:
 	if AudioServer.get_bus_index("SFX") < 0:
@@ -288,13 +347,16 @@ func sfx(name: String, x: float = 0.0, y: float = 0.0, vol: float = 1.0) -> void
 		if d > 1100.0: return
 		v *= clampf(1.0 - d / 1100.0, 0.0, 1.0)
 	if v < 0.02: return
+	if name == "latido" or name == "latido_bravo":
+		if _play_dog_bark(v, name == "latido_bravo"):
+			return
 	var stream: AudioStreamWAV = _get_sfx(name)
 	if stream == null: return
 	var p: AudioStreamPlayer = _sfx_pool[_pool_idx]
 	_pool_idx = (_pool_idx + 1) % _sfx_pool.size()
 	p.stream = stream
 	p.volume_db = linear_to_db(clampf(v, 0.001, 2.0))
-	p.pitch_scale = GMath.rnd(0.97, 1.03) if (name == "pistol" or name == "smg" or name == "punch") else 1.0
+	p.pitch_scale = GMath.rnd(0.97, 1.03) if (name == "pistol" or name == "smg" or name == "punch") else (GMath.rnd(0.88, 1.16) if (name == "latido" or name == "latido_bravo") else 1.0)
 	p.play()
 
 func audio_update(dt: float) -> void:
@@ -416,6 +478,17 @@ func audio_update(dt: float) -> void:
 		var cur_g: float = lerpf(float(_truck_gains[ti]), tgt_g, minf(1.0, dt / 0.14))
 		_truck_gains[ti] = cur_g
 		tp.volume_db = linear_to_db(clampf(cur_g, 0.001, 1.25)) if cur_g > 0.0015 else -80.0
+	for di in range(_dog_players.size()):
+		var dp: AudioStreamPlayer = _dog_players[di]
+		if dp == null: continue
+		if paused or not on:
+			if dp.playing and not dp.stream_paused: dp.stream_paused = true
+			continue
+		if dp.stream_paused: dp.stream_paused = false
+		if dp.playing and float(_dog_timers[di]) > 0.0:
+			_dog_timers[di] = float(_dog_timers[di]) - dt
+			if float(_dog_timers[di]) <= 0.0:
+				dp.stop()
 	AU["play"] = play_st
 	_music_gain = lerpf(_music_gain, mv, minf(1.0, dt / 0.25))
 	for s in range(1, 4):
@@ -551,6 +624,7 @@ func _get_sfx(name: String) -> AudioStreamWAV:
 		"alert", "mission", "agua": dur_s = 1.15
 		"fail": dur_s = 0.85
 		"sniper", "rpg", "go", "start": dur_s = 0.65
+		"latido_bravo": dur_s = 0.58
 		"shotgun", "crash", "horn", "latido", "metal", "madeira": dur_s = 0.45
 		"pistol", "rifle", "cash", "pickup", "jack": dur_s = 0.25
 		_: dur_s = 0.18
@@ -573,6 +647,12 @@ func _get_sfx(name: String) -> AudioStreamWAV:
 			for q in [0.0, 0.2]:
 				_mix_tone(buf, q, 620.0, 0.11, "square", 0.16, 260.0)
 				_mix_noise(buf, q, 0.1, 1100.0, "bandpass", 0.55)
+		"latido_bravo":
+			# Sequência rápida e enérgica de 3 latidos (cachorro correndo atrás de moto)
+			for q in [[0.0, 700.0, 290.0], [0.16, 760.0, 310.0], [0.34, 650.0, 250.0]]:
+				_mix_tone(buf, q[0], q[1], 0.11, "sawtooth", 0.22, q[2])
+				_mix_tone(buf, q[0], q[1] * 0.52, 0.10, "square", 0.16, q[2] * 0.5)
+				_mix_noise(buf, q[0], 0.095, 1350.0, "bandpass", 0.72, 1.1)
 		"magOut":
 			_mix_noise(buf, 0.0, 0.05, 1900.0, "bandpass", 0.35)
 			_mix_noise(buf, 0.09, 0.07, 900.0, "bandpass", 0.3)

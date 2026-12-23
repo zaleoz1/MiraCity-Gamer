@@ -80,11 +80,11 @@ func hostile(p: Dictionary) -> bool:
 	return (p["hostile"] and p["pk"] != "npc") or (p["pk"] == "cop" and GState.G["wanted"] > 0) or (p["pk"] == "gang" and p["state"] == "attack") or p["state"] == "fight"
 
 ## quem está exatamente sob a mira
-func under(pl: Dictionary, range_v: float) -> Variant:
+func under(pl: Dictionary, range_v: float, use_assist: bool = true) -> Variant:
 	var r: Array = ray(); var o: Vector3 = r[0]; var f: Vector3 = r[1]
 	var fh := Vector2(f.x, f.z); var fl: float = maxf(fh.length(), 0.001); fh /= fl
 	var me: float = (pl["x"] - o.x) * fh.x + (pl["y"] - o.z) * fh.y
-	var wide: float = 3.4 + 0.8 * force()
+	var wide: float = (3.4 + 0.8 * force()) if use_assist else 3.0
 	var best: Variant = null; var bd: float = 1e9
 	for p in GState.G["peds"]:
 		if not p["alive"] or p == pl or p["car"] != null: continue
@@ -99,17 +99,17 @@ func under(pl: Dictionary, range_v: float) -> Variant:
 		best = {"x": p["x"], "y": p["y"], "e": p, "d": GMath.dist(pl["x"], pl["y"], p["x"], p["y"]), "h": h, "head": h >= B["neck"]}
 	return best
 
-## tiro mirando: do cano até o ponto que está no centro da tela. "sl" é quanto a bala sobe por unidade andada
-func solve(pl: Dictionary, w: Dictionary) -> Dictionary:
+## tiro do cano até o ponto que está exatamente no centro da tela. "sl" é quanto a bala sobe por unidade andada
+func solve(pl: Dictionary, w: Dictionary, use_assist: bool = true) -> Dictionary:
 	var W: Variant = GState.world
 	var r: Array = ray(); var o: Vector3 = r[0]; var f: Vector3 = r[1]
 	var fh := Vector2(f.x, f.z); var fl: float = maxf(fh.length(), 0.001); fh /= fl; var up: float = f.y / fl
 	var h0: float = W.surf_h(pl["x"], pl["y"]) + 14.6
-	var al: float = 0.0; var tgt: Variant = under(pl, w["range"]); var ty: float
+	var al: float = 0.0; var tgt: Variant = under(pl, w["range"], use_assist); var ty: float
 	if tgt != null:
 		al = (tgt["x"] - o.x) * fh.x + (tgt["y"] - o.z) * fh.y; ty = tgt["h"]
 	else:
-		var c: Variant = GState.player_ctrl.find_reticle_target(pl, GState.renderer.CAM["yaw"], w["range"]) if force() > 0.0 else null
+		var c: Variant = GState.player_ctrl.find_reticle_target(pl, GState.renderer.CAM["yaw"], w["range"]) if (use_assist and force() > 0.0) else null
 		if c != null and c["e"].get("kind", "") != "ped": # o helicóptero não tem "kind"
 			var a: float = atan2(c["y"] - pl["y"], c["x"] - pl["x"])
 			if is_same(c["e"], GState.G["heli"]): return {"a": a, "tgt": c} # helicóptero: o tiro não usa altura

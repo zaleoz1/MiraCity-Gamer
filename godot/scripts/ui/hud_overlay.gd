@@ -16,10 +16,39 @@ var _gps_tg: Variant = null
 var _gps_wp: Variant = null
 var _gps_age: float = 9.0
 var _font: Font = null
+var _muzzle_fx: Array = []    # [{"pos": Vector3, "t": float, "max": float, "sparks": Array}]
+var _bullet_trails: Array = [] # [{"a": Vector3, "b": Vector3, "t": float, "max": float}]
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_font = ThemeDB.fallback_font
+
+func spawn_muzzle_fx(wp: Vector3, _ang: float, _sl: float, shotgun: bool = false) -> void:
+	var n: int = 10 if shotgun else 7
+	var spks: Array = []
+	for i in range(n):
+		var a: float = (float(i) / float(n)) * TAU + GMath.rnd(-0.35, 0.35)
+		var spd: float = GMath.rnd(120.0, 290.0) * (1.2 if shotgun else 1.0)
+		var col: Color = Color("#ffffff") if i == 0 else (Color("#ffe066") if i % 2 == 0 else Color("#ff922b"))
+		spks.append({"dx": cos(a) * spd, "dy": sin(a) * spd, "sz": GMath.rnd(2.2, 4.0), "col": col})
+	_muzzle_fx.append({"pos": wp, "t": 0.0, "max": 0.075, "sparks": spks, "big": shotgun})
+	if _muzzle_fx.size() > 16: _muzzle_fx.pop_front()
+
+func add_bullet_trail(from_w: Vector3, to_w: Vector3) -> void:
+	var dist_w: float = from_w.distance_to(to_w)
+	var dur: float = clampf(dist_w / 18000.0, 0.014, 0.032)
+	_bullet_trails.append({"a": from_w, "b": to_w, "t": 0.0, "max": dur})
+	if _bullet_trails.size() > 24: _bullet_trails.pop_front()
+
+func tick_fx(dt: float) -> void:
+	for i in range(_muzzle_fx.size() - 1, -1, -1):
+		_muzzle_fx[i]["t"] = float(_muzzle_fx[i]["t"]) + dt
+		if float(_muzzle_fx[i]["t"]) >= float(_muzzle_fx[i]["max"]):
+			_muzzle_fx.remove_at(i)
+	for i in range(_bullet_trails.size() - 1, -1, -1):
+		_bullet_trails[i]["t"] = float(_bullet_trails[i]["t"]) + dt
+		if float(_bullet_trails[i]["t"]) >= float(_bullet_trails[i]["max"]):
+			_bullet_trails.remove_at(i)
 
 func build_route_with_info(from: Dictionary, to: Variant) -> Dictionary:
 	if to == null: return {"path": null, "info": null}
@@ -178,6 +207,9 @@ func _draw() -> void:
 		_hud_text(str(int(round(pl["car"]["speed"] * 0.36))) + " km/h · " + str(pl["car"]["spec"]["name"]), rx, safe_t + 86.0, 12, Color("#ffe08a"), HORIZONTAL_ALIGNMENT_RIGHT)
 		var car_hint: String = ("[L] " + hl_txt + " · [H] Buzina · [K] Som fora · [V] Câmera") if int(pl["car"]["spec"].get("som", 0)) > 0 else ("[L] " + hl_txt + " · [H] Buzina · [V] Câmera")
 		_hud_text(car_hint, rx, safe_t + 104.0, 11, Color(1, 1, 1, 0.78), HORIZONTAL_ALIGNMENT_RIGHT)
+		var dog_m: Variant = GState.dogs.nearest_dog(float(pl["car"]["x"]), float(pl["car"]["y"]), 140.0)
+		if dog_m != null and (dog_m["st"] == "moto" or float(dog_m.get("calm", 0.0)) <= 0.0):
+			_hud_text("[G] Acalmar caramelo (parar de latir)", VW * 0.5, VH - 96.0, 14, Color("#7dffa1"), HORIZONTAL_ALIGNMENT_CENTER)
 		if pl["car"]["burn"] > 0.0 and int(G["clock"] * 5.0) % 2 == 1:
 			_hud_text("CARRO PEGANDO FOGO! SAIA!", VW * 0.5, VH * 0.25, 18, Color("#ff6b3d"), HORIZONTAL_ALIGNMENT_CENTER)
 	elif GState.audio != null and GState.audio.can_control_radio():
@@ -186,6 +218,13 @@ func _draw() -> void:
 		var vm: Variant = GState.player_ctrl.nearest_vending(42.0)
 		if vm != null:
 			_hud_text("[E] Comprar Lanche · R$ 15 (+45 Vida e Fôlego)", VW * 0.5, VH - 96.0, 14, Color("#ffe066"), HORIZONTAL_ALIGNMENT_CENTER)
+		else:
+			var ndog: Variant = GState.dogs.nearest_dog(float(pl["x"]), float(pl["y"]), 75.0)
+			if ndog != null:
+				if float(ndog.get("calm", 0.0)) > 0.0:
+					_hud_text("Caramelo calmo ♥  ([G] fazer carinho)", VW * 0.5, VH - 96.0, 13, Color("#7dffa1"), HORIZONTAL_ALIGNMENT_CENTER)
+				else:
+					_hud_text("[G / E] Acalmar caramelo (parar de latir)", VW * 0.5, VH - 96.0, 14, Color("#7dffa1"), HORIZONTAL_ALIGNMENT_CENTER)
 
 	if not OS.has_feature("mobile"): _draw_pc_bar(VW, VH, pl)
 	if float(pl.get("reT", 0.0)) > 0.0:
@@ -264,6 +303,9 @@ func _draw() -> void:
 		var s: Dictionary = GState.renderer.proj(p["x"], 26.0, p["y"])
 		if not s["ok"]: continue
 		_hud_text(str(p["name"]), s["x"], s["y"], 12, Color("#ff6b6b") if p["boss"] else Color("#ffe08a"), HORIZONTAL_ALIGNMENT_CENTER)
+
+	# Faísca animada saindo da arma + pixel luminoso do tiro percorrendo a tela
+	_draw_shot_fx()
 
 	# Mira manual (ADS / sobre-o-ombro / luneta com zoom)
 	if pl["car"] == null and pl["weapon"] != "fists" and pl["alive"] and G["deadT"] <= 0.0:
@@ -575,3 +617,76 @@ func _draw_weapon_aim(VW: float, VH: float, pl: Dictionary) -> void:
 		_hud_text("ZOOM " + z_lbl + dist_txt + "  ·  [Scroll / Z] Zoom", cx, cy + gap + arm + 20.0, 11, Color("#ffe08a"), HORIZONTAL_ALIGNMENT_CENTER)
 	elif on_tgt:
 		_hud_text("%dm" % int(round(float(tgt["d"]) / 10.0)), cx, cy + gap + arm + 18.0, 11, Color("#ff8787"), HORIZONTAL_ALIGNMENT_CENTER)
+
+func _unproject_w(wp: Vector3) -> Variant:
+	var cam: Camera3D = GState.renderer.camera
+	if cam == null or cam.is_position_behind(wp):
+		return null
+	return cam.unproject_position(wp)
+
+func _draw_shot_fx() -> void:
+	var cam: Camera3D = GState.renderer.camera
+	if cam == null: return
+
+	# 1. Animação de faísca saindo da ponta da arma
+	for mf in _muzzle_fx:
+		var sp: Variant = _unproject_w(mf["pos"])
+		if sp == null: continue
+		var o: Vector2 = sp
+		var t: float = float(mf["t"])
+		var u: float = clampf(t / maxf(float(mf["max"]), 0.001), 0.0, 1.0)
+		var inv: float = 1.0 - u
+		var big: bool = bool(mf.get("big", false))
+		# Clarão estrelado inicial na boca da arma
+		if u < 0.55:
+			var fa: float = (1.0 - u / 0.55)
+			var cr: float = (11.0 if big else 7.5) * (0.65 + fa * 0.65)
+			draw_circle(o, cr, Color(1.0, 0.76, 0.25, fa * 0.55))
+			draw_circle(o, cr * 0.52, Color(1.0, 0.98, 0.85, fa * 0.95))
+			var ray_l: float = cr * 1.9
+			draw_line(o - Vector2(ray_l, 0), o + Vector2(ray_l, 0), Color(1.0, 0.92, 0.55, fa * 0.85), 2.0, true)
+			draw_line(o - Vector2(0, ray_l), o + Vector2(0, ray_l), Color(1.0, 0.92, 0.55, fa * 0.85), 2.0, true)
+		# Faíscas voando para fora em animação
+		for s in mf["sparks"]:
+			var d := Vector2(float(s["dx"]), float(s["dy"]))
+			var p_now: Vector2 = o + d * (t * 0.92)
+			var p_prev: Vector2 = o + d * maxf(0.0, t * 0.92 - 0.028)
+			var col: Color = s["col"]
+			col.a = inv
+			draw_line(p_prev, p_now, Color(col.r, col.g, col.b, inv * 0.75), 1.8, true)
+			var px_sz: float = maxf(2.0, float(s["sz"]) * (0.45 + inv * 0.65))
+			draw_rect(Rect2(p_now - Vector2(px_sz * 0.5, px_sz * 0.5), Vector2(px_sz, px_sz)), col)
+
+	# 2. Pixel luminoso dos tiros vivos do protagonista percorrendo a tela
+	for b in GState.G["bullets"]:
+		if b["rocket"] or b["owner"]["pk"] != "player": continue
+		var bh: float = GState.combat.bullet_h(b, b["x"], b["y"])
+		var cur_w := Vector3(float(b["x"]), bh, float(b["y"]))
+		var tail_x: float = float(b["x"]) - float(b["vx"]) * 0.006
+		var tail_y: float = float(b["y"]) - float(b["vy"]) * 0.006
+		var tail_h: float = GState.combat.bullet_h(b, tail_x, tail_y)
+		var p_cur: Variant = _unproject_w(cur_w)
+		if p_cur == null: continue
+		var pc: Vector2 = p_cur
+		var p_tail: Variant = _unproject_w(Vector3(tail_x, tail_h, tail_y))
+		if p_tail != null:
+			draw_line(p_tail, pc, Color(1.0, 0.82, 0.35, 0.7), 2.0, true)
+		# Pixel do tiro bem visível com halo dourado
+		draw_rect(Rect2(pc - Vector2(3.0, 3.0), Vector2(6.0, 6.0)), Color(1.0, 0.78, 0.25, 0.55))
+		draw_rect(Rect2(pc - Vector2(1.8, 1.8), Vector2(3.6, 3.6)), Color(1.0, 0.99, 0.9, 1.0))
+
+	# 3. Trajetória rápida em pixel para tiros que acertam de perto no mesmo frame
+	for tr in _bullet_trails:
+		var u: float = clampf(float(tr["t"]) / maxf(float(tr["max"]), 0.001), 0.0, 1.0)
+		var a_w: Vector3 = tr["a"]; var b_w: Vector3 = tr["b"]
+		var head_w: Vector3 = a_w.lerp(b_w, u)
+		var tail_w: Vector3 = a_w.lerp(b_w, maxf(0.0, u - 0.35))
+		var ph: Variant = _unproject_w(head_w)
+		if ph == null: continue
+		var p_h: Vector2 = ph
+		var pt: Variant = _unproject_w(tail_w)
+		var al: float = 1.0 - u * 0.7
+		if pt != null:
+			draw_line(pt, p_h, Color(1.0, 0.84, 0.38, al * 0.75), 2.0, true)
+		draw_rect(Rect2(p_h - Vector2(3.0, 3.0), Vector2(6.0, 6.0)), Color(1.0, 0.78, 0.25, al * 0.55))
+		draw_rect(Rect2(p_h - Vector2(1.8, 1.8), Vector2(3.6, 3.6)), Color(1.0, 0.99, 0.92, al))

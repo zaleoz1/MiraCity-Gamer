@@ -142,6 +142,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not G["paused"]: GState.player_ctrl.toggle_headlights()
 			elif k == KEY_H:
 				if not G["paused"]: GState.player_ctrl.honk_horn()
+			elif k == KEY_G:
+				if not G["paused"]: GState.player_ctrl.calm_nearby_dogs()
 			elif k == KEY_K:
 				if not G["paused"]: GState.player_ctrl.toggle_car_radio_outside()
 			elif k == KEY_V:

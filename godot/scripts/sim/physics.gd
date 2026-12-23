@@ -98,6 +98,19 @@ func car_physics(c: Dictionary, dt: float) -> void:
 			GState.audio.sfx("crash", c["x"], c["y"], k * 0.8)
 			GState.G["cam"]["shake"] = maxf(GState.G["cam"]["shake"], k * 7.0)
 
+	# Sensação tátil ao passar em alta velocidade por uma lombada
+	var bcd: float = float(c.get("_bumpT", 0.0)) - dt
+	if bcd <= 0.0 and c["wheels"] and float(c["speed"]) > 95.0:
+		var bh_now: float = GState.world.bump_h(float(c["x"]), float(c["y"]))
+		if bh_now > 0.75:
+			bcd = 0.55
+			var bk: float = clampf((float(c["speed"]) - 90.0) / 160.0, 0.2, 1.0)
+			c["vz"] = float(c["vz"]) + bk * 18.0
+			if c["driver"] != null and c["driver"]["pk"] == "player":
+				GState.G["cam"]["shake"] = maxf(GState.G["cam"]["shake"], bk * 2.8)
+				GState.audio.sfx("crash", c["x"], c["y"], 0.16 + bk * 0.22)
+	c["_bumpT"] = maxf(0.0, bcd)
+
 	var up: float = car_up_y(c)
 	c["flip"] = up < -0.5
 	c["side"] = (not c["flip"]) and up < 0.45

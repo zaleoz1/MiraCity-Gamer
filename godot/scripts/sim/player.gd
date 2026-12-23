@@ -190,15 +190,17 @@ func player_fire() -> void:
 	if float(pl.get("reT", 0.0)) > 0.0: return
 	if mag_of(pl["weapon"]) <= 0:
 		start_reload(pl["weapon"]); return
-	var yaw: float = GState.renderer.CAM["yaw"]
 	var is_aiming: bool = bool(pl.get("aiming", false))
-	var sol: Dictionary = GState.aim.solve(pl, w) if is_aiming else {}
-	var tgt: Variant = sol["tgt"] if is_aiming else find_target(pl["x"], pl["y"], yaw, w["range"], false)
-	var ang: float = sol["a"] if is_aiming else (atan2(tgt["y"] - pl["y"], tgt["x"] - pl["x"]) if tgt != null else yaw)
-	if tgt != null:
-		G["aimAt"] = tgt["e"]; G["aimT"] = 0.35
+	# Sempre atira na direção real da mira da câmera (sem auto-lock em alvos fora da mira no tiro livre)
+	var sol: Dictionary = GState.aim.solve(pl, w, is_aiming)
+	var tgt: Variant = sol.get("tgt", null)
+	var ang: float = float(sol["a"])
+	if is_aiming and tgt != null:
+		G["aimAt"] = tgt["e"]; G["aimT"] = 0.25
+	else:
+		G["aimAt"] = null; G["aimT"] = 0.0
 	pl["a"] = ang; pl["aimT"] = 0.45
-	var off: float = 5.0 if sol.has("sl") else 14.0
+	var off: float = 7.0
 	GState.combat.fire_bullet(pl, pl["x"] + cos(ang) * off, pl["y"] + sin(ang) * off, ang, w, GState.aim.spread(pl, w), sol)
 	GState.aim.kick(pl["weapon"], is_aiming)
 	pl["ammo"][pl["weapon"]] -= 1; pl["mag"][pl["weapon"]] -= 1
@@ -371,10 +373,27 @@ func try_enter_exit() -> void:
 		var vd: float = GMath.dist(pl["x"], pl["y"], float(vm["x"]), float(vm["y"]))
 		if best == null or vd < bd + 6.0:
 			use_vending(vm); return
+	var ndog: Variant = GState.dogs.nearest_dog(pl["x"], pl["y"], 60.0)
+	if ndog != null:
+		var dd: float = GMath.dist(pl["x"], pl["y"], float(ndog["x"]), float(ndog["y"]))
+		if best == null or dd < bd + 4.0:
+			calm_nearby_dogs(); return
 	if best != null and bd < 38.0:
 		start_enter_car(best)
 	else:
-		GState.ui.toast("Chegue mais perto de um carro ou máquina de comida", 1.6)
+		GState.ui.toast("Chegue mais perto de um carro, cachorro ou máquina de comida", 1.6)
+
+func calm_nearby_dogs() -> void:
+	var G: Dictionary = GState.G
+	var pl: Dictionary = G["player"]
+	if not pl["alive"] or G["deadT"] > 0.0 or G["freeze"] or GState.ui.dialog_open: return
+	var f: Dictionary = pl["car"] if pl["car"] != null else pl
+	var rad: float = 155.0 if pl["car"] != null else 110.0
+	var n: int = GState.dogs.calm_near(float(f["x"]), float(f["y"]), rad)
+	if n > 0:
+		GState.ui.toast("Você acalmou o caramelo! Ele parou de latir" if n == 1 else ("Você acalmou %d caramelos! Eles pararam de latir" % n), 2.2)
+	else:
+		GState.ui.toast("Nenhum cachorro por perto para acalmar", 1.4)
 
 func _clear_car_anim(pl: Dictionary) -> void:
 	pl["enterAnim"] = null

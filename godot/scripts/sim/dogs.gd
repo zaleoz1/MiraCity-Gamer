@@ -7,6 +7,7 @@ const FEET: float = 0.768     # altura da origem do modelo até as patas
 const R: float = 3.0
 const WALK: float = 15.0
 const RUN: float = 78.0
+const CHASE_RUN: float = 132.0
 const MAX: int = 9
 const VIEW: float = 700.0
 
@@ -46,8 +47,8 @@ func _spawn(x: float, y: float, home: Variant) -> void:
 	else:
 		is_chaser = randf() < 0.5
 	var d := {"kind": "dog", "x": x, "y": y, "a": GMath.rnd(-PI, PI), "v": 0.0, "st": "para", "t": GMath.rnd(0.5, 5.0), "tx": x, "ty": y,
-		"home": home, "food": 0.0, "bark": GMath.rnd(4.0, 20.0), "block": 0.0, "k": k, "node": n, "ap": ap, "h": GState.world.surf_h(x, y),
-		"chaser": is_chaser, "chase": null}
+		"home": home, "food": 0.0, "calm": 0.0, "bark": GMath.rnd(4.0, 20.0), "bark_vis": 0.0, "block": 0.0, "k": k, "node": n, "ap": ap, "h": GState.world.surf_h(x, y),
+		"chaser": is_chaser, "chase": null, "chase_side": 1.0, "chase_cd": 0.0, "moto_stop_t": 0.0}
 	ap.play("agacha"); ap.seek(GMath.rnd(0.0, 5.0), true)
 	dogs.append(d)
 
@@ -55,6 +56,40 @@ func _spawn(x: float, y: float, home: Variant) -> void:
 func feed(x: float, y: float) -> void:
 	for d in dogs:
 		if GMath.dist(d["x"], d["y"], x, y) < 220.0: d["food"] = 25.0; d["st"] = "segue"
+
+## retorna o cachorro mais próximo dentro de max_d (priorizando quem está latindo / perseguindo moto)
+func nearest_dog(x: float, y: float, max_d: float = 85.0) -> Variant:
+	var best: Variant = null
+	var bs: float = 1e18
+	for d in dogs:
+		var dist_d: float = GMath.dist(d["x"], d["y"], x, y)
+		if dist_d > max_d: continue
+		var score: float = dist_d * (0.55 if (d["st"] == "moto" or float(d.get("calm", 0.0)) <= 0.0) else 1.2)
+		if score < bs:
+			bs = score; best = d
+	return best
+
+## acalma os cachorros por perto: para imediatamente de latir e de correr atrás de motos
+func calm_near(x: float, y: float, r: float = 125.0) -> int:
+	var n: int = 0
+	for d in dogs:
+		if GMath.dist(d["x"], d["y"], x, y) > r: continue
+		d["calm"] = 50.0
+		d["chase"] = null
+		d["chase_cd"] = 50.0
+		d["bark"] = 50.0
+		d["bark_vis"] = 0.0
+		if d["st"] == "moto" or d["st"] == "foge":
+			d["st"] = "para"
+			d["t"] = GMath.rnd(4.0, 7.0)
+			d["v"] = minf(float(d["v"]), WALK)
+		d["a"] = atan2(y - d["y"], x - d["x"])
+		GState.float_text(d["x"], d["y"], "Calma, caramelo! ♥", "#7dffa1")
+		n += 1
+	if n > 0:
+		GState.audio.stop_dog_barks()
+		GState.audio.sfx("pickup", x, y, 0.45)
+	return n
 
 func _ok(x: float, y: float) -> bool:
 	return GState.world.is_walk(GState.world.tile_at(x, y)) and GState.collision.circle_push(x, y, R + 1.0) == Vector2.ZERO
@@ -99,16 +134,24 @@ func _flee(d: Dictionary, x: float, y: float) -> void:
 	if d["st"] != "foge" and randf() < 0.6: _bark(d)
 	d["st"] = "foge"; d["t"] = GMath.rnd(1.6, 3.0); d["tx"] = d["x"] + cos(a) * 400.0; d["ty"] = d["y"] + sin(a) * 400.0
 
-func _bark(d: Dictionary) -> void:
-	GState.audio.sfx("latido", d["x"], d["y"], 0.55); d["bark"] = GMath.rnd(9.0, 35.0)
+func _bark(d: Dictionary, angry: bool = false) -> void:
+	if float(d.get("calm", 0.0)) > 0.0:
+		return
+	if angry:
+		GState.audio.sfx("latido_bravo", d["x"], d["y"], 0.95)
+		d["bark"] = GMath.rnd(1.8, 3.0)
+	else:
+		GState.audio.sfx("latido", d["x"], d["y"], 0.68)
+		d["bark"] = GMath.rnd(9.0, 35.0)
+	d["bark_vis"] = 0.22
 
 func _find_moto(d: Dictionary) -> Variant:
 	var best: Variant = null
-	var bd: float = 280.0 * 280.0
+	var bd: float = 380.0 * 380.0
 	for c in GState.G["cars"]:
 		if c["dead"] or c["driver"] == null: continue
 		if int(c["spec"].get("moto", 0)) <= 0: continue
-		if float(c["speed"]) < 15.0: continue
+		if float(c["speed"]) < 10.0: continue
 		var q: float = GMath.dist2(d["x"], d["y"], float(c["x"]), float(c["y"]))
 		if q < bd:
 			bd = q; best = c
@@ -117,11 +160,11 @@ func _find_moto(d: Dictionary) -> Variant:
 func _scare(d: Dictionary) -> void:
 	for b in GState.G["bullets"]:
 		if GMath.dist2(b["x"], b["y"], d["x"], d["y"]) < 170.0 * 170.0: d["chase"] = null; _flee(d, b["x"], b["y"]); return
-	var chases_moto: bool = bool(d.get("chaser", false)) and _in_centro(d["x"], d["y"])
+	var chases_moto: bool = bool(d.get("chaser", false)) and (d["st"] == "moto" or _in_centro(d["x"], d["y"]))
 	for c in GState.G["cars"]:
 		var dx: float = d["x"] - c["x"]; var dy: float = d["y"] - c["y"]; var q: float = dx * dx + dy * dy
 		if q > 130.0 * 130.0 or c["speed"] < 45.0: continue
-		if chases_moto and int(c["spec"].get("moto", 0)) > 0 and q > 48.0 * 48.0: continue
+		if chases_moto and int(c["spec"].get("moto", 0)) > 0 and q > 34.0 * 34.0: continue
 		var ux: float = c["vx"] / c["speed"]; var uy: float = c["vy"] / c["speed"]; var lat: float = dx * -uy + dy * ux
 		if dx * ux + dy * uy > 0.0 and absf(lat) < 24.0: # vem na direção dele: sai de lado
 			var s: float = 1.0 if lat >= 0.0 else -1.0
@@ -138,15 +181,22 @@ func update(dt: float) -> void:
 
 func _step(d: Dictionary, dt: float, think: bool, pl: Dictionary) -> void:
 	d["t"] -= dt; d["food"] = maxf(0.0, d["food"] - dt); d["bark"] -= dt
+	d["calm"] = maxf(0.0, float(d.get("calm", 0.0)) - dt)
+	d["bark_vis"] = maxf(0.0, float(d.get("bark_vis", 0.0)) - dt)
+	d["chase_cd"] = maxf(0.0, float(d.get("chase_cd", 0.0)) - dt)
+	var is_calm: bool = float(d["calm"]) > 0.0
 	var dist_pl: float = GMath.dist(d["x"], d["y"], pl["x"], pl["y"])
-	if d["bark"] <= 0.0 and dist_pl < 260.0 and d["st"] != "moto": _bark(d)
+	if not is_calm and d["bark"] <= 0.0 and dist_pl < 260.0 and d["st"] != "moto": _bark(d, false)
 	if think and d["st"] != "foge":
 		_scare(d)
-		if d["st"] != "foge" and d["st"] != "moto" and bool(d.get("chaser", false)) and _in_centro(d["x"], d["y"]):
+		if not is_calm and d["st"] != "foge" and d["st"] != "moto" and float(d.get("chase_cd", 0.0)) <= 0.0 and bool(d.get("chaser", false)) and _in_centro(d["x"], d["y"]):
 			var moto: Variant = _find_moto(d)
 			if moto != null:
-				d["st"] = "moto"; d["chase"] = moto; d["t"] = GMath.rnd(6.0, 10.0)
-				_bark(d); d["bark"] = GMath.rnd(1.5, 3.0)
+				var ma0: float = float(moto["a"])
+				var side_dot: float = (d["x"] - float(moto["x"])) * (-sin(ma0)) + (d["y"] - float(moto["y"])) * cos(ma0)
+				d["chase_side"] = 1.0 if side_dot >= 0.0 else -1.0
+				d["st"] = "moto"; d["chase"] = moto; d["t"] = GMath.rnd(7.0, 12.0); d["moto_stop_t"] = 0.0
+				_bark(d, true)
 	var want: float = 0.0
 	match d["st"]:
 		"para":
@@ -162,27 +212,45 @@ func _step(d: Dictionary, dt: float, think: bool, pl: Dictionary) -> void:
 		"moto":
 			var mc: Variant = d.get("chase", null)
 			if mc == null or mc["dead"] or mc["driver"] == null or not GState.G["cars"].has(mc):
-				d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.0, 5.0)
+				d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.0, 4.5); d["chase_cd"] = GMath.rnd(3.0, 6.0)
 			else:
 				var dm: float = GMath.dist(d["x"], d["y"], float(mc["x"]), float(mc["y"]))
-				if d["t"] <= 0.0 or dm > 420.0 or d["block"] > 0.7 or not _in_centro(d["x"], d["y"]):
-					d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.5, 5.5)
+				var mspd: float = float(mc["speed"])
+				if mspd < 12.0:
+					d["moto_stop_t"] = float(d.get("moto_stop_t", 0.0)) + dt
+				else:
+					d["moto_stop_t"] = 0.0
+				if d["t"] <= 0.0 or dm > 520.0 or d["block"] > 1.4 or float(d.get("moto_stop_t", 0.0)) > 2.8:
+					d["chase"] = null; d["st"] = "para"; d["t"] = GMath.rnd(2.0, 4.5); d["chase_cd"] = GMath.rnd(4.0, 8.0)
 				else:
 					var ma: float = float(mc["a"])
-					d["tx"] = float(mc["x"]) - cos(ma) * 18.0
-					d["ty"] = float(mc["y"]) - sin(ma) * 18.0
-					want = RUN * 1.15 if dm > 24.0 else WALK * 1.6
+					var fx_m: float = cos(ma); var fy_m: float = sin(ma)
+					var sx_m: float = -fy_m * float(d.get("chase_side", 1.0))
+					var sy_m: float = fx_m * float(d.get("chase_side", 1.0))
+					# Intercepta na lateral da roda traseira com leve antecipação da velocidade da moto
+					var lead: float = clampf(dm / 320.0, 0.0, 0.22)
+					d["tx"] = float(mc["x"]) + float(mc["vx"]) * lead - fx_m * 10.0 + sx_m * 13.0
+					d["ty"] = float(mc["y"]) + float(mc["vy"]) * lead - fy_m * 10.0 + sy_m * 13.0
+					if dm > 22.0:
+						want = minf(CHASE_RUN, maxf(RUN * 1.1, mspd * 0.92 + 25.0))
+					else:
+						want = maxf(WALK * 1.8, mspd * 0.85)
 					if d["bark"] <= 0.0:
-						_bark(d); d["bark"] = GMath.rnd(1.5, 3.2)
+						_bark(d, true)
 		"foge":
 			want = RUN
 			if d["t"] <= 0.0: d["st"] = "para"; d["t"] = GMath.rnd(2.0, 5.0)
 			elif d["block"] > 0.25:
 				var a: float = d["a"] + GMath.rnd(1.2, 2.2) * (1.0 if randf() < 0.5 else -1.0)
 				d["tx"] = d["x"] + cos(a) * 400.0; d["ty"] = d["y"] + sin(a) * 400.0; d["block"] = 0.0
-	d["v"] = move_toward(d["v"], want, (220.0 if want > WALK * 2.0 else 60.0) * dt)
+	var acc: float = 340.0 if d["st"] == "moto" else (220.0 if want > WALK * 2.0 else 60.0)
+	var turn_spd: float = 10.5 if d["st"] == "moto" else 6.0
+	d["v"] = move_toward(d["v"], want, acc * dt)
 	if want > 0.0:
-		d["a"] += clampf(GMath.ang_diff(atan2(d["ty"] - d["y"], d["tx"] - d["x"]), d["a"]), -6.0 * dt, 6.0 * dt)
+		d["a"] += clampf(GMath.ang_diff(atan2(d["ty"] - d["y"], d["tx"] - d["x"]), d["a"]), -turn_spd * dt, turn_spd * dt)
+	elif d["st"] == "moto" and d.get("chase", null) != null:
+		var mc_look: Dictionary = d["chase"]
+		d["a"] += clampf(GMath.ang_diff(atan2(float(mc_look["y"]) - d["y"], float(mc_look["x"]) - d["x"]), d["a"]), -turn_spd * dt, turn_spd * dt)
 	var ox: float = d["x"]; var oy: float = d["y"]
 	d["x"] += cos(d["a"]) * d["v"] * dt; d["y"] += sin(d["a"]) * d["v"] * dt
 	for c in GState.G["cars"]: # nenhum carro passa por cima
@@ -201,8 +269,11 @@ func _step(d: Dictionary, dt: float, think: bool, pl: Dictionary) -> void:
 	var W: Variant = GState.world; var ca: float = cos(d["a"]); var sa: float = sin(d["a"])
 	var hf: float = W.surf_h(d["x"] + ca * 2.4, d["y"] + sa * 2.4); var hb: float = W.surf_h(d["x"] - ca * 2.4, d["y"] - sa * 2.4)
 	d["h"] = lerpf(d["h"], (hf + hb) * 0.5, 1.0 - exp(-dt * 16.0))
-	n.position = Vector3(d["x"], d["h"], d["y"])
-	n.rotation = Vector3(-atan2(hf - hb, 4.8), PI * 0.5 - d["a"], 0.0)
+	var bv: float = float(d.get("bark_vis", 0.0))
+	var bark_pitch: float = sin((bv / 0.22) * PI) * 0.24 if bv > 0.0 else 0.0
+	var bark_hop: float = sin((bv / 0.22) * PI) * 1.1 if (bv > 0.0 and d["st"] == "moto") else 0.0
+	n.position = Vector3(d["x"], d["h"] + bark_hop, d["y"])
+	n.rotation = Vector3(-atan2(hf - hb, 4.8) + bark_pitch, PI * 0.5 - d["a"], 0.0)
 	var ap: AnimationPlayer = d["ap"]; var nome: String = "agacha"; var sp: float = 1.0; var v: float = d["v"] / d["k"]
 	if v > WALK * 2.2: nome = "corre"; sp = v / RUN_ANIM
 	elif v > 2.0: nome = "anda"; sp = v / WALK_ANIM

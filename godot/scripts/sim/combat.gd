@@ -14,27 +14,47 @@ func fire_bullet(owner: Dictionary, x: float, y: float, ang: float, w: Dictionar
 	owner["shotAt"] = G["clock"]
 	var mul: float = 1.0 if owner["pk"] == "player" else GState.NPC_DMG
 	var sp_v: float = float(spread) if spread != null else float(w.get("spread", 0.0))
-	for _k in range(n):
-		var a: float = ang + GMath.rnd(-1.0, 1.0) * sp_v
-		var b: Dictionary = {
-			"x": x, "y": y, "px": x, "py": y,
-			"vx": cos(a) * w["speed"], "vy": sin(a) * w["speed"],
-			"life": w["range"] / w["speed"], "dmg": w["dmg"] * mul,
-			"owner": owner, "rocket": bool(w.get("rocket", 0)),
-		}
-		if sol.has("sl"): # tiro mirado: a bala tem altura e inclinação
-			b["ox"] = owner["x"]; b["oy"] = owner["y"]; b["h0"] = sol["h0"]; b["sl"] = float(sol["sl"]) + GMath.rnd(-1.0, 1.0) * sp_v * 0.45
-		G["bullets"].append(b)
 	var snd: String = str(w.get("snd", "pistol"))
 	var mz: Variant = MUZZLE.get(snd, null) if owner.get("car", null) == null else null
 	var ca: float = cos(ang); var sa: float = sin(ang)
 	var px: float = owner["x"] + ca * mz[0] - sa * mz[1] if mz != null else x
 	var py: float = owner["y"] + sa * mz[0] + ca * mz[1] if mz != null else y
-	var pt: Dictionary = GState.part(px, py, ca * 40.0, sa * 40.0, 0.06, 14.0 if w.get("rocket", 0) else (5.0 if owner["pk"] == "player" else 9.0), "rgba(255,230,140,1)", "flash")
+	var mh_rel: float = (float(mz[2]) + float(sol.get("sl", 0.0)) * float(mz[0])) if mz != null else 12.0
+	var mz_y_world: float = GState.world.surf_h(px, py) + mh_rel
+	var is_player: bool = owner["pk"] == "player"
+	var b_spd: float = float(w["speed"]) * (5.2 if (is_player and not bool(w.get("rocket", 0))) else 1.0)
+	for _k in range(n):
+		var a: float = ang + GMath.rnd(-1.0, 1.0) * sp_v
+		var b: Dictionary = {
+			"x": px if is_player else x, "y": py if is_player else y,
+			"px": px if is_player else x, "py": py if is_player else y,
+			"mx": px, "my": py, "my_w": mz_y_world, "age": 0.0,
+			"vx": cos(a) * b_spd, "vy": sin(a) * b_spd,
+			"life": float(w["range"]) / b_spd, "dmg": w["dmg"] * mul,
+			"owner": owner, "rocket": bool(w.get("rocket", 0)),
+		}
+		if sol.has("sl"): # tiro com altura e inclinação real pela câmera
+			b["ox"] = px if is_player else owner["x"]; b["oy"] = py if is_player else owner["y"]
+			b["h0"] = mz_y_world if is_player else float(sol["h0"])
+			b["sl"] = float(sol["sl"]) + GMath.rnd(-1.0, 1.0) * sp_v * 0.45
+		G["bullets"].append(b)
+	var pt: Dictionary = GState.part(px, py, ca * 45.0, sa * 45.0, 0.075, 14.0 if w.get("rocket", 0) else (6.5 if is_player else 9.0), "rgba(255,240,170,1)", "flash")
+	pt["h"] = mh_rel
 	if mz != null:
-		pt["h"] = mz[2] + float(sol.get("sl", 0.0)) * mz[0]
-		GState.renderer.muzzle_flash(px, pt["h"], py, owner["pk"] == "player")
-	GState.audio.sfx(snd, x, y, 1.0 if owner["pk"] == "player" else 0.55)
+		GState.renderer.muzzle_flash(px, mh_rel, py, is_player)
+	if is_player:
+		# Faíscas 3D saindo do cano da arma em cone para frente
+		var sp_n: int = 10 if snd == "shotgun" else (8 if snd == "rifle" or snd == "sniper" else 6)
+		for _si in range(sp_n):
+			var sa_off: float = GMath.rnd(-0.55, 0.55)
+			var spd_s: float = GMath.rnd(130.0, 310.0)
+			var s_col: String = "#ffffff" if _si == 0 else ("#ffe066" if _si % 2 == 0 else "#ff922b")
+			var sp_p: Dictionary = GState.part(px, py, cos(ang + sa_off) * spd_s, sin(ang + sa_off) * spd_s, GMath.rnd(0.08, 0.2), GMath.rnd(1.3, 2.4), s_col, "spark")
+			sp_p["h"] = mh_rel + GMath.rnd(-0.6, 0.8)
+			sp_p["vh"] = float(sol.get("sl", 0.0)) * spd_s + GMath.rnd(-35.0, 65.0)
+		if GState.hud != null:
+			GState.hud.spawn_muzzle_fx(Vector3(px, mz_y_world, py), ang, float(sol.get("sl", 0.0)), snd == "shotgun")
+	GState.audio.sfx(snd, x, y, 1.0 if is_player else 0.55)
 	for p in G["peds"]:
 		if not p["alive"] or p["car"] != null or p["pk"] != "civ": continue
 		if GMath.dist2(p["x"], p["y"], x, y) < 340.0 * 340.0:
@@ -55,6 +75,7 @@ func update_bullets(dt: float) -> void:
 		b["px"] = b["x"]; b["py"] = b["y"]
 		b["x"] += b["vx"] * dt; b["y"] += b["vy"] * dt
 		b["life"] -= dt
+		b["age"] = float(b.get("age", 0.0)) + dt
 		var dead: bool = b["life"] <= 0.0
 		if b["rocket"] and randf() < 0.8:
 			GState.part(b["px"], b["py"], GMath.rnd(-15.0, 15.0), GMath.rnd(-15.0, 15.0), 0.7, GMath.rnd(5.0, 9.0), "rgba(200,200,200,0.55)", "smoke")
@@ -133,6 +154,10 @@ func update_bullets(dt: float) -> void:
 				GState.sparks(b["x"], b["y"], 3)
 			dead = true
 		if dead:
+			if b["owner"]["pk"] == "player" and not b["rocket"] and GState.hud != null and b.has("mx"):
+				var end_y: float = bullet_h(b, b["x"], b["y"])
+				var from_w: Vector3 = Vector3(float(b["mx"]), float(b["my_w"]), float(b["my"])) if float(b.get("age", 0.0)) < 0.018 else Vector3(float(b["px"]), bullet_h(b, b["px"], b["py"]), float(b["py"]))
+				GState.hud.add_bullet_trail(from_w, Vector3(float(b["x"]), end_y, float(b["y"])))
 			bullets.remove_at(i)
 
 ## altura da bala no ponto (x, y): a dos tiros mirados sobe ou desce em linha reta

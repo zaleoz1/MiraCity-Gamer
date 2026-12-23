@@ -1230,6 +1230,7 @@ func _show_help() -> void:
 		["E / F / Enter", "Entrar ou sair de veículos · Comprar lanche no Carrinho de Lanche (R$ 15 → +45 vida e fôlego)."],
 		["L", "Ligar ou desligar o farol dianteiro do carro."],
 		["H", "Buzinar (pedestres à frente abrem caminho)."],
+		["G", "Acalmar cachorros caramelo por perto (a pé ou na moto) para pararem de latir."],
 		["K", "No carro de som: manter ou desligar o rádio tocando fora ao sair."],
 		["V", "Alternar modo de câmera (Terceira Pessoa · Distante · Próxima/Capô · Aérea)."],
 		["C / Tab", "Focar a câmera em um NPC ou objeto próximo (Tab troca de alvo, C solta)."],
@@ -1312,7 +1313,9 @@ func update_ui(dt: float) -> void:
 		var cur: int = int(GState.audio.AU["station"])
 		if cur > 0 and GState.audio.can_control_radio():
 			_radio_status.text = GState.audio.live_radio.status_text
-	if hud != null: hud.queue_redraw()
+	if hud != null:
+		hud.tick_fx(dt)
+		hud.queue_redraw()
 	_update_buttons()
 
 func _key(t: String, k: String) -> String:
