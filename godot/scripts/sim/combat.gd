@@ -216,7 +216,9 @@ func hurt_ped(p: Dictionary, dmg_in: float, src: Variant, kx: float = 0.0, ky: f
 	p["hp"] -= dmg; p["kx"] += kx; p["ky"] += ky
 	var by_p: bool = src != null and src is Dictionary and src.get("pk", "") == "player"
 	if by_p:
-		if p["pk"] == "civ" and p["state"] != "fight":
+		if GState.gabriel.is_gab(p):
+			GState.gabriel.provoke(p); crime_seen(1.0)
+		elif p["pk"] == "civ" and p["state"] != "fight":
 			if randf() < 0.18 and p["car"] == null and dmg < 30.0:
 				p["state"] = "fight"; p["fleeT"] = 12.0; p["threat"] = src; p["strafe"] = 1.0 if randf() < 0.5 else -1.0
 			else:

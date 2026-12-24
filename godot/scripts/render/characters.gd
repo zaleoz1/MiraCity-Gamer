@@ -813,6 +813,7 @@ func update_char(p: Dictionary, S: Dictionary, dt: float, lod: int) -> void:
 		if not S["riding"] and p["car"] == null and not (p["pk"] == "player" and G["deadKind"] == "busted" and p["alive"]):
 			GState.ragdoll.rd_begin(p, S, p["rgImp"])
 	if S["rd"] != null:
+		if S.get("violao", null) != null: GState.gabriel.apply(p, S)
 		if S["rd"]["asleep"] and S["rd"].get("done", false) and not p["alive"]:
 			return
 		if GState.ragdoll.rd_update(p, S, dt):
@@ -850,7 +851,7 @@ func update_char(p: Dictionary, S: Dictionary, dt: float, lod: int) -> void:
 		var armed: bool = has_gun and fight
 		S["lowGun"] = has_gun and not fight
 
-		if p["atk"] != null:
+		if p["atk"] != null and not p["atk"]["mv"].has("viol"):
 			var nm: String = p["atk"]["name"]
 			var a: Dictionary = ch_act(S, nm)
 			if S["atkId"] != p["atk"]["id"]:
@@ -974,6 +975,8 @@ func update_char(p: Dictionary, S: Dictionary, dt: float, lod: int) -> void:
 		var ck: float = 1.0 if R.get("key", null) != null else 0.6
 		for side in ["Left", "Right"]:
 			GState.gunpose.curl(S, side, 1.45 if fist_t != 0 else 0.22 * ck, 1.5 if fist_t != 0 else 0.3 * ck)
+
+	if S.get("violao", null) != null or GState.gabriel.active(p): GState.gabriel.apply(p, S)
 
 	if S["riding"] and not dead:
 		for nm in R["ride"].keys():
