@@ -624,6 +624,7 @@ func _get_sfx(name: String) -> AudioStreamWAV:
 		"alert", "mission", "agua": dur_s = 1.15
 		"fail": dur_s = 0.85
 		"sniper", "rpg", "go", "start": dur_s = 0.65
+		"violao": dur_s = 0.95
 		"latido_bravo": dur_s = 0.58
 		"shotgun", "crash", "horn", "latido", "metal", "madeira": dur_s = 0.45
 		"pistol", "rifle", "cash", "pickup", "jack": dur_s = 0.25
@@ -638,6 +639,11 @@ func _get_sfx(name: String) -> AudioStreamWAV:
 		"madeira":
 			for q in [0.0, 0.05, 0.13]: _mix_noise(buf, q, 0.07, 750.0, "bandpass", 0.9 - q * 3.0)
 			_mix_tone(buf, 0.0, 140.0, 0.08, "sine", 0.4, 70.0)
+		"violao": # acorde rasgado mais a pancada na madeira
+			var qi: int = 0
+			for q in [82.4, 123.5, 164.8, 207.7, 246.9, 329.6]:
+				_mix_tone(buf, qi * 0.012, q * 0.985, 0.85, "triangle", 0.17, q * 0.97); _mix_tone(buf, qi * 0.012, q * 2.01, 0.4, "sine", 0.06, q * 1.99); qi += 1
+			_mix_noise(buf, 0.0, 0.07, 700.0, "bandpass", 0.6)
 		"plastico":
 			_mix_noise(buf, 0.0, 0.1, 480.0, "bandpass", 0.9)
 			_mix_noise(buf, 0.09, 0.08, 800.0, "bandpass", 0.4)

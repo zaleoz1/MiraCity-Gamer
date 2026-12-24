@@ -1558,7 +1558,7 @@ func _sync_entities(dt: float) -> void:
 		S["riding"] = ride
 		S["mesh"].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if d2 < 360.0 * 360.0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var vis: bool = in_view(p["x"], p["y"], 40.0)
-		var lod: int = 0 if p.get("_carPose", null) != null or (vis and d2 < 260.0 * 260.0) else (1 if vis else 3)
+		var lod: int = 0 if p.get("_carPose", null) != null or GState.gabriel.active(p) or (vis and d2 < 260.0 * 260.0) else (1 if vis else 3)
 		GState.characters.update_char(p, S, dt, lod)
 		GState.gunpose.place_char_gun(p, S, dt)
 

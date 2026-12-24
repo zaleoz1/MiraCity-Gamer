@@ -694,6 +694,7 @@ func update_ped_ai(p: Dictionary, dt: float) -> void:
 		p["seeT"] = 0.25 + randf() * 0.1
 		p["sees"] = ped_sees_player(p, 560.0) if (p["pk"] == "cop" or p["hostile"] or p["state"] == "guard") else false
 	p["goal"] = null
+	if GState.gabriel.tick(p, dt): return
 	match p["state"]:
 		"wander":
 			v = ped_wander(p, dt)
@@ -716,7 +717,9 @@ func update_ped_ai(p: Dictionary, dt: float) -> void:
 			p["a"] = atan2(pl["y"] - p["y"], pl["x"] - p["x"])
 		"fight":
 			p["fleeT"] -= dt
-			if pl["car"] != null:
+			if pl["car"] != null and p.get("violOn", false) and p["fleeT"] > 0.0 and dP < 500.0:
+				v = GState.gabriel.car_fight(p, pl["car"]); run = true
+			elif pl["car"] != null:
 				p["state"] = "flee"; p["threat"] = pl["car"]; p["fleeT"] = 6.0; p.erase("pe"); p["wps"] = null
 			elif p["fleeT"] <= 0.0 or dP > 500.0:
 				p["state"] = "wander"; p.erase("pe"); p["wps"] = null

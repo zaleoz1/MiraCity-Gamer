@@ -51,6 +51,7 @@ func _ready() -> void:
 	GState.combat = MiradorCombat.new()
 	GState.melee = MiradorMelee.new()
 	GState.aim = MiradorAim.new()
+	GState.gabriel = preload("res://scripts/sim/gabriel.gd").new()
 	GState.board = preload("res://scripts/sim/boarding.gd").new()
 	GState.doors = preload("res://scripts/render/car_doors.gd").new()
 	GState.lamps = preload("res://scripts/render/car_lamps.gd").new()

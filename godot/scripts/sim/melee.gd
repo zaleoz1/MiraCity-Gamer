@@ -35,7 +35,7 @@ func melee_target(p: Dictionary, facing: float, range_v: float) -> Variant:
 
 func start_melee(p: Dictionary, move_name: String, tgt: Variant) -> void:
 	melee_seq += 1
-	p["atk"] = {"name": move_name, "mv": MOVES[move_name], "t": 0.0, "id": melee_seq, "tgt": tgt, "done": false, "pow": 1.0, "wait": 0.0, "ok": false}
+	p["atk"] = {"name": move_name, "mv": MOVES[move_name] if MOVES.has(move_name) else GState.gabriel.MOVES[move_name], "t": 0.0, "id": melee_seq, "tgt": tgt, "done": false, "pow": 1.0, "wait": 0.0, "ok": false}
 	p["fightT"] = 2.6
 	if tgt != null:
 		p["foe"] = tgt
@@ -59,6 +59,8 @@ func npc_melee(p: Dictionary, tgt: Variant, pow_v: float = 0.6) -> void:
 	var clk: float = GState.G["clock"]
 	if p["atk"] != null or p["stunT"] > 0.0 or p["cool"] > 0.0 or clk < GState.G["npcHitT"] or not melee_hittable(p, tgt):
 		return
+	if float(p.get("viol", 0.0)) >= 1.0:
+		GState.gabriel.swing(p, tgt); GState.G["npcHitT"] = clk + 0.4; return
 	var r: float = randf()
 	var d: float = GMath.dist(p["x"], p["y"], tgt["x"], tgt["y"])
 	var nm: String = "jab" if r < 0.5 else ("cross" if r < 0.8 else ("elbow" if (d < 11.0 and r < 0.92) else "kick"))
@@ -90,6 +92,7 @@ func melee_land(p: Dictionary, t: Dictionary, a: Dictionary) -> void:
 	if a["name"] == "kick" and not block and t["alive"] and not was_up and not t["invuln"] and t["mission"] == null and not t["boss"] and t["pk"] != "player" and t["state"] != "surrender":
 		GState.combat.knock_ped(t, ux * 30.0, uy * 30.0, 8.0, "punch")
 	var snd: String = "block" if block else ("punchH" if mv["heavy"] else "punch")
+	if mv.has("viol"): GState.audio.sfx("violao", t["x"], t["y"], 1.0)
 	GState.audio.sfx(snd, t["x"], t["y"], 1.0 if (p["pk"] == "player" or t["pk"] == "player") else 0.5)
 	if p["pk"] == "player":
 		GState.G["cam"]["shake"] = maxf(GState.G["cam"]["shake"], 1.8 if mv["heavy"] else 0.8)
@@ -133,6 +136,7 @@ func melee_tick(p: Dictionary, dt: float) -> void:
 			var ok: bool = h != null and GMath.dist(p["x"], p["y"], h["x"], h["y"]) <= mv["reach"] and absf(GMath.ang_diff(atan2(h["y"] - p["y"], h["x"] - p["x"]), p["a"])) < 0.7 and GState.collision.los(p["x"], p["y"], h["x"], h["y"])
 			a["ok"] = ok
 			if ok: melee_land(p, h, a)
+			elif mv.has("viol") and GState.gabriel.hit_car(p): a["ok"] = true
 			else: GState.audio.sfx("whoosh", p["x"], p["y"], 0.8 if p["pk"] == "player" else 0.4)
 	else:
 		var m: float = 0.12 if (a["ok"] or p["pk"] != "player") else 0.75
