@@ -1200,6 +1200,8 @@ func update_camera_3(dt: float) -> void:
 	var w_cur: Dictionary = GState.WEAPONS.get(str(pl["weapon"]), {})
 	var is_scope: bool = is_aiming and str(w_cur.get("scope", "")) == "sniper"
 	var dist_v: float; var height: float; var look: float; var fov: float
+	if pl["car"] != null and cmode == 2 and foc == null:
+		_cam_hood(dt, pl["car"], base_f); return
 	if not is_aiming and cmode <= 1 and foc == null:
 		_cam_arm(dt, pl, aspect, cmode); return
 	CAM["arm_on"] = false
@@ -1370,6 +1372,28 @@ func _cam_arm(dt: float, pl: Dictionary, aspect: float, cmode: int) -> void:
 	G["cam"]["shake"] *= exp(-dt * 9.0)
 	if G["cam"]["shake"] < 0.15: G["cam"]["shake"] = 0.0
 
+## câmera "Capô": presa ao carro na base do para-brisa (na moto, na altura dos olhos), olhando a rua
+func _cam_hood(dt: float, c: Dictionary, base_f: float) -> void:
+	CAM["arm_on"] = false; CAM["init"] = true
+	var L: float = c["spec"]["len"]; var g: Dictionary = GState.board.geo(c); var e: Vector3
+	if g["moto"]: e = Vector3(g["seat"].x + 6.5, float(g["hip"]) + 8.4, 0.0)
+	elif g["I"]["k"] == "trator": e = Vector3(0.04 * L, 0.46 * L, 0.0)
+	else: e = Vector3((float(g["I"]["xf"]) + 0.03) * L, (float(g["I"]["ym"]) + 0.055) * L, 0.0)
+	if CAM["lookT"] <= 0.0:
+		CAM["yaw"] += GMath.ang_diff(c["a"], CAM["yaw"]) * (1.0 - exp(-dt * 14.0)); CAM["pitch"] += (0.05 - CAM["pitch"]) * (1.0 - exp(-dt * 4.0))
+	var P: Dictionary = GState.physics.phys_of(c); var th: float = c.get("th", 0.0); var y: float = (c["zc"] - P["hh"]) if c.get("zc", null) != null else GState.world.surf_h(c["x"], c["y"])
+	var ca: float = cos(c["a"]); var sa: float = sin(c["a"])
+	var o := Vector3(c["x"] + ca * e.x, y + e.y + sin(th) * e.x, c["y"] + sa * e.x)
+	CAM["px"] = o.x; CAM["py"] = o.y; CAM["pz"] = o.z; CAM["fx"] = c["x"]; CAM["fz"] = c["y"]
+	CAM["fov"] += (base_f + 12.0 + minf(10.0, c["speed"] * 0.02) - CAM["fov"]) * (1.0 - exp(-dt * 5.0))
+	var G: Dictionary = GState.G; var sh: float = G["cam"]["shake"] * 0.12
+	camera.position = o + Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * sh
+	var pt: float = float(CAM["pitch"]) - th * cos(GMath.ang_diff(CAM["yaw"], c["a"]))
+	camera.look_at(o + Vector3(cos(CAM["yaw"]) * cos(pt), -sin(pt), sin(CAM["yaw"]) * cos(pt)) * 50.0, Vector3.UP)
+	camera.fov = CAM["fov"]
+	G["cam"]["x"] = c["x"]; G["cam"]["y"] = c["y"]; G["cam"]["shake"] *= exp(-dt * 9.0)
+	if G["cam"]["shake"] < 0.15: G["cam"]["shake"] = 0.0
+
 func update_env(dt: float) -> void:
 	env_t -= dt
 	if env_t > 0.0: return
@@ -1467,6 +1491,7 @@ func _sync_entities(dt: float) -> void:
 		for tl in md["tl"]: tl.visible = hl_on
 		# Animação das rodas: rotação conforme velocidade + esterço esquerda/direita nas dianteiras
 		if md.get("wh", null) != null: mb.wheels.sync(c, md["wh"], GMath.dist2(c["x"], c["y"], CAM["px"], CAM["pz"]), 0.0 if G["paused"] else dt)
+		GState.doors.sync(c, md)
 		var wh: Variant = md.get("wheels", null)
 		if wh != null:
 			var wr: float = maxf(2.0, float(wh["r"]))
@@ -1509,13 +1534,16 @@ func _sync_entities(dt: float) -> void:
 			if root.get_parent() != self:
 				if root.get_parent() != null: root.get_parent().remove_child(root)
 				add_child(root)
-			root.position = Vector3(p["x"], wrld.surf_h(p["x"], p["y"]) + float(p.get("_animY", 0.0)), p["y"])
+			var ry: float = wrld.surf_h(p["x"], p["y"]); var cp: Variant = p.get("_carPose", null)
+			if cp != null and cp["car"].get("_m", null) != null: # sentando: o quadril vai do chão para o banco
+				ry = lerpf(ry, cp["car"]["_m"]["root"].position.y + float(GState.board.geo(cp["car"])["hip"]) - float(S["hipH"]), cp["sit"])
+			root.position = Vector3(p["x"], ry, p["y"])
 			root.rotation = Vector3(0.0, -p["a"], 0.0)
-			root.scale = Vector3.ONE * float(p.get("_animSc", 1.0))
+			root.scale = Vector3.ONE
 		S["riding"] = ride
 		S["mesh"].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if d2 < 360.0 * 360.0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var vis: bool = in_view(p["x"], p["y"], 40.0)
-		var lod: int = 0 if (vis and d2 < 260.0 * 260.0) else (1 if vis else 3)
+		var lod: int = 0 if p.get("_carPose", null) != null or (vis and d2 < 260.0 * 260.0) else (1 if vis else 3)
 		GState.characters.update_char(p, S, dt, lod)
 		GState.gunpose.place_char_gun(p, S, dt)
 
@@ -1837,8 +1865,8 @@ func render_3d(dt: float) -> void:
 	if not CAM["ready"]: return
 	update_camera_3(dt)
 	update_env(dt)
-	# dirigindo, a luz indireta teria de ser refeita a cada metro e engasgava: volta ao descer do carro
-	var gi: bool = Q["post"] and GState.G["player"]["car"] == null
+	# a luz indireta fica ligada também ao dirigir: sem ela a rua escurecia e ficava azulada dentro do carro
+	var gi: bool = Q["post"]
 	if env.sdfgi_enabled != gi: env.sdfgi_enabled = gi
 	ensure_chunks(false)
 	city.pump(g_chunks, _chunk_cache, CAM["fx"], CAM["fz"], gfx_level())
