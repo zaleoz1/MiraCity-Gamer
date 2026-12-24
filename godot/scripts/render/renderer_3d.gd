@@ -44,7 +44,7 @@ var ec_done: bool = false
 var city: Node3D = preload("res://scripts/render/city.gd").new() # prédios e objetos da cidade
 var lamps: Array = []
 var lamp_pl: Array = []
-var hl_spot: SpotLight3D = null
+var hl_spots: Array = []
 var lamp_glow_mm: MultiMeshInstance3D = null
 var _landmark_lights: Array = []
 
@@ -872,9 +872,12 @@ func _init_night_lights() -> void:
 	for i in range(6):
 		var p := OmniLight3D.new(); p.light_color = Color("#ffcf8c"); p.omni_range = 220.0; p.omni_attenuation = 1.75
 		p.shadow_enabled = false; p.visible = false; add_child(p); lamp_pl.append(p)
-	hl_spot = SpotLight3D.new(); hl_spot.light_color = Color("#fff3cf"); hl_spot.spot_range = 260.0
-	hl_spot.spot_angle = 27.0; hl_spot.spot_attenuation = 1.5; hl_spot.shadow_enabled = false; hl_spot.visible = false
-	add_child(hl_spot)
+	# 0 e 1: os dois faróis do jogador; os outros, um foco para cada carro mais próximo
+	for i in range(8):
+		var h := SpotLight3D.new(); h.light_color = Color("#fff0cc"); h.spot_range = 270.0 if i < 2 else 190.0
+		h.spot_angle = 34.0 if i < 2 else 38.0; h.spot_angle_attenuation = 0.55; h.spot_attenuation = 0.2; h.light_specular = 0.05 # 10 unidades = 1 m: queda maior apagaria a luz logo na frente do carro
+		h.shadow_enabled = false; h.visible = false
+		add_child(h); hl_spots.append(h)
 	if lamps.is_empty() or city.ready_ok: return
 	var sph := SphereMesh.new(); sph.radius = 3.0; sph.height = 6.0; sph.radial_segments = 10; sph.rings = 8
 	var mat := StandardMaterial3D.new(); mat.albedo_color = Color(1.0, 0.92, 0.72, 0.94); mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -913,18 +916,31 @@ func _sync_night_lights() -> void:
 			if j < 0: p.visible = false; continue
 			var l: Dictionary = lamps[j]; p.visible = true; p.light_energy = (0.45 + 0.35 * n) * 5.8
 			p.position = Vector3(l["x"], wrld.surf_h(l["px"], l["py"]) + float(l["h"]) - 3.0, l["y"])
-	# Farol dianteiro do protagonista posicionado À FRENTE do para-choque (não dentro do carro)
-	var c: Variant = GState.G["player"]["car"]
-	if c != null and car_hl_on(c, n):
-		var ca: float = cos(c["a"]); var sa: float = sin(c["a"])
-		var y: float = (float(c["zc"]) if c.get("zc", null) != null else wrld.surf_h(c["x"], c["y"])) + 5.5
-		var ln: float = float(c["spec"]["len"])
-		hl_spot.visible = true
-		hl_spot.light_energy = 4.2 + 3.8 * n
-		hl_spot.position = Vector3(c["x"] + ca * (ln * 0.55), y, c["y"] + sa * (ln * 0.55))
-		hl_spot.look_at(Vector3(c["x"] + ca * (ln * 0.55 + 160.0), y - 10.0, c["y"] + sa * (ln * 0.55 + 160.0)), Vector3.UP)
-	else:
-		hl_spot.visible = false
+	_sync_headlights(n)
+
+## focos de luz nascendo no vidro do farol, acompanhando a inclinação do carro
+func _sync_headlights(n: float) -> void:
+	var pc: Variant = GState.G["player"]["car"]; var use: Array = [null, null]
+	if pc != null and car_hl_on(pc, n) and pc.get("_m", null) != null and pc["_m"]["root"].visible:
+		var H: Array = pc["_m"]["hl"]
+		for i in range(mini(2, H.size())): use[i] = [H[i].global_position, pc["_m"]["inner"], (4.0 + 7.5 * n) * (1.0 if H.size() == 1 else 0.6)]
+	var L: Array = []
+	for c in GState.G["cars"]:
+		c["_sp"] = false
+		if c == pc or c.get("_m", null) == null or not c["_m"]["root"].visible or c["_m"]["hl"].is_empty() or not car_hl_on(c, n): continue
+		var d: float = GMath.dist2(c["x"], c["y"], CAM["px"], CAM["pz"])
+		if d < 700.0 * 700.0: L.append([d, c])
+	L.sort_custom(func(a, b): return a[0] < b[0])
+	for q in L.slice(0, hl_spots.size() - 2):
+		var H: Array = q[1]["_m"]["hl"]; q[1]["_sp"] = true
+		var p: Vector3 = H[0].global_position if H.size() == 1 else (H[0].global_position + H[1].global_position) * 0.5
+		use.append([p, q[1]["_m"]["inner"], (2.2 + 5.8 * n) * (1.0 - smoothstep(450.0, 700.0, sqrt(q[0])))])
+	for i in range(hl_spots.size()):
+		var h: SpotLight3D = hl_spots[i]; var u: Variant = use[i] if i < use.size() else null
+		h.visible = u != null
+		if u == null: continue
+		var f: Vector3 = (u[1].global_transform.basis.x.normalized() + Vector3(0.0, -0.09, 0.0)).normalized()
+		h.position = u[0] + f * 0.6; h.light_energy = u[2]; h.look_at(h.position + f * 10.0, Vector3.UP)
 
 # ---------- árvores 3D em planos cruzados (MultiMesh) ----------
 func _init_trees_3d() -> void:
@@ -1487,8 +1503,7 @@ func _sync_entities(dt: float) -> void:
 			if md["lbHide"]:
 				lb[0].visible = c["siren"] and siren_on; lb[1].visible = c["siren"] and not siren_on
 		var hl_on: bool = car_hl_on(c, n_k)
-		for h in md["hl"]: h.visible = hl_on
-		for tl in md["tl"]: tl.visible = hl_on
+		GState.lamps.sync(md, hl_on)
 		# Animação das rodas: rotação conforme velocidade + esterço esquerda/direita nas dianteiras
 		if md.get("wh", null) != null: mb.wheels.sync(c, md["wh"], GMath.dist2(c["x"], c["y"], CAM["px"], CAM["pz"]), 0.0 if G["paused"] else dt)
 		GState.doors.sync(c, md)
@@ -1715,7 +1730,7 @@ func _sync_overlays() -> void:
 			if c.get("_m", null) == null or not c["_m"]["root"].visible or c["dead"] or c["driver"] == null: continue
 			var ca: float = cos(c["a"]); var sa: float = sin(c["a"])
 			var is_pl: bool = c["driver"]["pk"] == "player"
-			if car_hl_on(c, n):
+			if car_hl_on(c, n) and not c.get("_sp", false) and not is_pl: # os próximos já têm foco de luz de verdade
 				# Feixe começa exatamente na frente do para-choque (off = len*0.5 + ln), nunca cobre o carro
 				var ln: float = 76.0 if is_pl else 56.0; var wid: float = 20.0 if is_pl else 14.0
 				var off: float = float(c["spec"]["len"]) * 0.5 + ln
@@ -1723,14 +1738,6 @@ func _sync_overlays() -> void:
 				l_q.append([c["x"] + ca * (off + ln * 0.35), c["y"] + sa * (off + ln * 0.35), ca * ln * 0.6, sa * ln * 0.6, -sa * wid * 1.5, ca * wid * 1.5, wash, false])
 			if c["siren"]:
 				l_q.append([c["x"], c["y"], 55.0, 0.0, 0.0, 55.0, Color(0.7 * n, 0.05, 0.05, 1.0) if s_on else Color(0.05, 0.12, 0.8 * n, 1.0), false])
-	else:
-		# Permite ver o feixe do farol ligado manualmente mesmo de dia/entardecer
-		var plc: Variant = G["player"]["car"] if G["player"] != null else null
-		if plc != null and car_hl_on(plc, n) and plc.get("_m", null) != null and plc["_m"]["root"].visible:
-			var ca: float = cos(plc["a"]); var sa: float = sin(plc["a"])
-			var ln: float = 70.0; var wid: float = 18.0
-			var off: float = float(plc["spec"]["len"]) * 0.5 + ln
-			l_q.append([plc["x"] + ca * off, plc["y"] + sa * off, ca * ln, sa * ln, -sa * wid, ca * wid, Color(0.28, 0.25, 0.16, 1.0), false])
 		if G["heli"] != null and l_q.size() < 500:
 			var pl: Dictionary = G["player"]["car"] if G["player"]["car"] != null else G["player"]
 			l_q.append([lerpf(G["heli"]["x"], pl["x"], 0.85), lerpf(G["heli"]["y"], pl["y"], 0.85), 75.0, 0.0, 0.0, 75.0, Color(0.7 * n, 0.7 * n, 0.65 * n, 1.0), false])

@@ -53,6 +53,7 @@ func _ready() -> void:
 	GState.aim = MiradorAim.new()
 	GState.board = preload("res://scripts/sim/boarding.gd").new()
 	GState.doors = preload("res://scripts/render/car_doors.gd").new()
+	GState.lamps = preload("res://scripts/render/car_lamps.gd").new()
 	GState.car_pose = preload("res://scripts/render/car_pose.gd").new()
 	GState.player_ctrl = MiradorPlayer.new()
 	GState.dogs = preload("res://scripts/sim/dogs.gd").new()

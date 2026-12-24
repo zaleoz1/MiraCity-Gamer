@@ -24,20 +24,6 @@ const MODEL_WHEELS: Dictionary = {
 	"moto":    [0.346, -0.339, 0.000, 0.118, 0.118, 0.046],
 	"pop":     [0.355, -0.324, 0.000, 0.110, 0.110, 0.044],
 }
-# [fx, fy, fz, rx, ry, rz] posições exatas dos faróis dianteiros e lanternas traseiras em fração de L
-const MODEL_LIGHTS: Dictionary = {
-	"carro":   [0.493, 0.195, 0.155, -0.493, 0.220, 0.155],
-	"hilux":   [0.495, 0.190, 0.130, -0.498, 0.210, 0.130],
-	"picape":  [0.472, 0.205, 0.138, -0.486, 0.225, 0.138],
-	"uno":     [0.490, 0.180, 0.140, -0.496, 0.205, 0.140],
-	"unoz":    [0.493, 0.172, 0.138, -0.478, 0.195, 0.138],
-	"viatura": [0.495, 0.170, 0.118, -0.498, 0.195, 0.118],
-	"sw4":     [0.495, 0.180, 0.128, -0.482, 0.205, 0.128],
-	"gol":     [0.487, 0.152, 0.138, -0.470, 0.178, 0.138],
-	"trator":  [0.498, 0.235, 0.075, -0.438, 0.250, 0.080],
-	"moto":    [0.282, 0.478, 0.000, -0.332, 0.435, 0.000],
-	"pop":     [0.292, 0.468, 0.000, -0.418, 0.435, 0.000],
-}
 const GUN_SCALE: Dictionary = {"pistol": 1.5, "smg": 1.9, "shotgun": 1.65, "rifle": 1.65, "sniper": 1.6}
 const GUN_LOOK: Dictionary = {
 	"player": {"pistol": ["Pistol_2"], "smg": ["SubmachineGun_2"], "shotgun": ["Shotgun_3"], "rifle": ["AssaultRifle_2"], "sniper": ["SniperRifle_6"]},
@@ -65,12 +51,6 @@ var lb_mesh_s: BoxMesh = null
 var lb_red: StandardMaterial3D = null
 var lb_blue: StandardMaterial3D = null
 var lb_off: StandardMaterial3D = null
-var hl_mesh: BoxMesh = null
-var hl_moto_mesh: BoxMesh = null
-var tl_mesh: BoxMesh = null
-var tl_moto_mesh: BoxMesh = null
-var hl_mat: StandardMaterial3D = null
-var tl_mat: StandardMaterial3D = null
 
 func c3(hex: String) -> Color:
 	if c3_cache.has(hex):
@@ -163,12 +143,6 @@ func init_shared_mats() -> void:
 	lb_blue = StandardMaterial3D.new(); lb_blue.albedo_color = Color("#2060ff"); lb_blue.emission_enabled = true; lb_blue.emission = Color("#2070ff"); lb_blue.emission_energy_multiplier = 3.2; lb_blue.roughness = 0.2
 	lb_off = StandardMaterial3D.new(); lb_off.albedo_color = Color("#553333"); lb_off.roughness = 0.45; lb_off.metallic = 0.15
 
-	hl_mesh = BoxMesh.new(); hl_mesh.size = Vector3(0.45, 1.05, 2.35)
-	hl_moto_mesh = BoxMesh.new(); hl_moto_mesh.size = Vector3(0.45, 1.05, 1.35)
-	tl_mesh = BoxMesh.new(); tl_mesh.size = Vector3(0.45, 0.95, 2.2)
-	tl_moto_mesh = BoxMesh.new(); tl_moto_mesh.size = Vector3(0.4, 0.70, 1.05)
-	hl_mat = StandardMaterial3D.new(); hl_mat.albedo_color = Color(1.0, 0.96, 0.82, 0.95); hl_mat.emission_enabled = true; hl_mat.emission = Color(1.0, 0.95, 0.78); hl_mat.emission_energy_multiplier = 2.6; hl_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; hl_mat.disable_fog = true; hl_mat.roughness = 0.1
-	tl_mat = StandardMaterial3D.new(); tl_mat.albedo_color = Color(1.0, 0.22, 0.14, 0.92); tl_mat.emission_enabled = true; tl_mat.emission = Color(1.0, 0.18, 0.10); tl_mat.emission_energy_multiplier = 2.2; tl_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; tl_mat.disable_fog = true; tl_mat.roughness = 0.15
 
 # ---------- construtor de geometria (GB) ----------
 func gb_new() -> Dictionary:
@@ -1278,25 +1252,9 @@ func make_car_node(c: Dictionary) -> Dictionary:
 		if bar != null:
 			a.visible = false; b.visible = false; data["lbHide"] = true
 
-	if not c["dead"]:
-		var L: float = float(c["spec"]["len"]); var W: float = float(c["spec"]["wid"])
-		var moto: bool = bool(c["spec"].get("moto", 0))
-		var lp: Variant = MODEL_LIGHTS.get(str(mk), null) if mk != null else null
-		var fx: float = (float(lp[0]) * L) if lp != null else (L * 0.49)
-		var fy: float = (float(lp[1]) * L) if lp != null else (2.6 + (15.0 if (c["type"] == "van" or c["type"] == "blindado") else (8.5 if c["type"] == "picape" else 8.0)) * 0.58)
-		var fz: float = (float(lp[2]) * L) if lp != null else (0.0 if moto else W * 0.34)
-		var rx: float = (float(lp[3]) * L) if lp != null else (-L * 0.49)
-		var ry: float = (float(lp[4]) * L) if lp != null else fy
-		var rz: float = (float(lp[5]) * L) if lp != null else fz
-		var add_l: Callable = func(msh: Mesh, mat: Material, x: float, y: float, z: float) -> MeshInstance3D:
-			var mi := MeshInstance3D.new(); mi.mesh = msh; mi.material_override = mat; mi.position = Vector3(x, y, z)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED; mi.visible = false; inner.add_child(mi); return mi
-		if moto:
-			data["hl"] = [add_l.call(hl_moto_mesh, hl_mat, fx, fy, 0.0)]
-			data["tl"] = [add_l.call(tl_moto_mesh, tl_mat, rx, ry, 0.0)]
-		else:
-			data["hl"] = [add_l.call(hl_mesh, hl_mat, fx, fy, -fz), add_l.call(hl_mesh, hl_mat, fx, fy, fz)]
-			data["tl"] = [add_l.call(tl_mesh, tl_mat, rx, ry, -rz), add_l.call(tl_mesh, tl_mat, rx, ry, rz)]
+	if not c["dead"] and mk != null and GState.lamps.LAMPS.has(str(mk)):
+		var hl: Array = GState.lamps.attach(str(mk), float(c["spec"]["len"]), inner)
+		data["hl"] = hl[0]; data["tl"] = hl[1]
 	return data
 
 func make_heli_node() -> Dictionary:

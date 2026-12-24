@@ -73,6 +73,7 @@ var melee: Variant = null
 var aim: Variant = null
 var board: Variant = null
 var doors: Variant = null
+var lamps: Variant = null
 var car_pose: Variant = null
 var dogs: Variant = null
 var breaks: Variant = null
