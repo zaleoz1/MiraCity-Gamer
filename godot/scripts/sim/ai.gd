@@ -839,6 +839,7 @@ func update_ped(p: Dictionary, dt: float) -> void:
 	if p["car"] != null:
 		p["atk"] = null; p["x"] = p["car"]["x"]; p["y"] = p["car"]["y"]; p["down"] = 0.0
 		return
+	if p.get("_carPose", null) != null: return # entrando, saindo ou sendo puxado: quem move é o boarding
 	if p["down"] > 0.0:
 		p["atk"] = null; p["down"] -= dt; p["vx"] = 0.0; p["vy"] = 0.0; p["svx"] = 0.0; p["svy"] = 0.0; p["moving"] = false
 		if not p["rag"]:

@@ -212,6 +212,7 @@ func _cut_mat(k: String, dead: bool) -> ShaderMaterial:
 	m.set_shader_parameter("normal_k", s.normal_scale); m.set_shader_parameter("rough_k", s.roughness); m.set_shader_parameter("metal_k", s.metallic)
 	m.set_shader_parameter("coat", s.clearcoat if s.clearcoat_enabled else 0.0); m.set_shader_parameter("coat_rough", s.clearcoat_roughness)
 	m.set_shader_parameter("wh_a", Vector4(w[0], w[1], w[2], w[3])); m.set_shader_parameter("wh_z", Vector2(w[4], w[5]))
+	GState.doors.set_mat(k, m)
 	_cut[key] = m
 	return m
 

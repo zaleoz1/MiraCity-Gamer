@@ -34,6 +34,7 @@ func bail_out(c: Dictionary, flee: bool) -> Variant:
 	d["car"] = null
 	d["x"] = ex; d["y"] = ey
 	c["driver"] = null
+	if not c["dead"]: GState.board.door(c, 1.0, true)
 	if flee and d["pk"] == "civ":
 		d["state"] = "flee"; d["threat"] = GState.G["player"]; d["fleeT"] = 8.0
 	if d["pk"] == "gang" and (d["hostile"] or d["mission"] != null):

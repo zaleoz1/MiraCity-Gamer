@@ -51,6 +51,9 @@ func _ready() -> void:
 	GState.combat = MiradorCombat.new()
 	GState.melee = MiradorMelee.new()
 	GState.aim = MiradorAim.new()
+	GState.board = preload("res://scripts/sim/boarding.gd").new()
+	GState.doors = preload("res://scripts/render/car_doors.gd").new()
+	GState.car_pose = preload("res://scripts/render/car_pose.gd").new()
 	GState.player_ctrl = MiradorPlayer.new()
 	GState.dogs = preload("res://scripts/sim/dogs.gd").new()
 	add_child(GState.dogs)
@@ -293,7 +296,7 @@ func respawn() -> void:
 	pl["somControlCar"] = null
 	var P: Dictionary = GState.world.PLACES["pol" if busted else "hosp"]
 	pl["alive"] = true; pl["hp"] = 100.0; pl["armor"] = 0.0; pl["stam"] = 100.0; pl["stamTired"] = false
-	pl["enterAnim"] = null; pl["exitAnim"] = null; pl["_carPose"] = null; pl["_animY"] = 0.0; pl["_animSc"] = 1.0
+	pl["enterAnim"] = null; pl["exitAnim"] = null; pl["_carPose"] = null
 	pl["kx"] = 0.0; pl["ky"] = 0.0; pl["down"] = 0.0; pl["rag"] = false
 	pl["rgImp"] = null; pl["rdP"] = null; pl["svx"] = 0.0; pl["svy"] = 0.0; pl["vx"] = 0.0; pl["vy"] = 0.0
 	var fee: float = minf(float(G["money"]), 300.0 if busted else 150.0)
@@ -326,6 +329,7 @@ func _update_sim(dt: float) -> void:
 
 	GState.aim.tick(dt)
 	GState.player_ctrl.update_player(dt)
+	GState.board.update(dt)
 	GState.jobs.update_careers(dt)
 
 	var cs: Array = G["cars"]
@@ -350,7 +354,7 @@ func _update_sim(dt: float) -> void:
 
 	for c in cs:
 		for p in ps:
-			if not p["alive"] or p["car"] != null: continue
+			if not p["alive"] or p["car"] != null or p.get("_carPose", null) != null: continue
 			var dx: float = p["x"] - c["x"]; var dy: float = p["y"] - c["y"]
 			if dx * dx + dy * dy < 3600.0:
 				GState.ai.ped_car_collide(p, c)
@@ -364,13 +368,13 @@ func _update_sim(dt: float) -> void:
 			var dx: float = b["x"] - a["x"]; var dy: float = b["y"] - a["y"]
 			var d2: float = dx * dx + dy * dy
 			var sep: float = 6.2 if (a.get("foe", null) == b or b.get("foe", null) == a) else 16.0
-			if d2 < sep * sep and d2 > 0.01:
+			if d2 < sep * sep and d2 > 0.01 and a.get("_carPose", null) == null and b.get("_carPose", null) == null:
 				var d: float = sqrt(d2); var push: float = (sep - d) * 0.5 / d
 				a["x"] -= dx * push; a["y"] -= dy * push
 				b["x"] += dx * push; b["y"] += dy * push
 
 	for p in ps:
-		if p["alive"] and p["car"] == null and not p["rag"]: GState.ai.unstick(p)
+		if p["alive"] and p["car"] == null and not p["rag"] and p.get("_carPose", null) == null: GState.ai.unstick(p)
 
 	GState.dogs.update(dt)
 	GState.breaks.update(dt)

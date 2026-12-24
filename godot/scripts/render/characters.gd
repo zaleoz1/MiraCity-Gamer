@@ -987,47 +987,5 @@ func update_char(p: Dictionary, S: Dictionary, dt: float, lod: int) -> void:
 
 	var cp: Variant = p.get("_carPose", null)
 	if cp != null and p["alive"] and not S["riding"]:
-		_apply_car_pose(skel, R, bi, cp)
-
-func _apply_car_pose(skel: Skeleton3D, R: Dictionary, bi: Dictionary, cp: Dictionary) -> void:
-	var kind: String = str(cp["kind"])
-	var u: float = clampf(float(cp["u"]), 0.0, 1.0)
-	var side: float = float(cp.get("side", 1.0))
-	var mul_rot: Callable = func(name: String, axis: Vector3, ang: float) -> void:
-		if not bi.has(name): return
-		var idx: int = bi[name]
-		skel.set_bone_pose_rotation(idx, (skel.get_bone_pose_rotation(idx) * Quaternion(axis, ang)).normalized())
-
-	if kind == "open":
-		# Estica o braço para abrir a porta do motorista e gira levemente o tronco
-		var a: float = sin(u * PI * 0.85)
-		mul_rot.call("Spine1", Vector3.UP, 0.28 * side * a)
-		mul_rot.call("RightArm", Vector3.RIGHT, -1.15 * a)
-		mul_rot.call("RightForeArm", Vector3.UP, 0.35 * a)
-		mul_rot.call("LeftArm", Vector3.RIGHT, -0.3 * a)
-	elif kind == "enter" or kind == "exit":
-		# Abaixa a cabeça/tronco e dobra joelhos ao entrar (ou desfaz ao sair)
-		var duck: float = sin(u * PI * 0.72) if kind == "enter" else (1.0 - u)
-		var sit: float = u if kind == "enter" else (1.0 - u)
-		mul_rot.call("Spine", Vector3.RIGHT, 0.32 * duck)
-		mul_rot.call("Spine1", Vector3.RIGHT, 0.25 * duck)
-		mul_rot.call("Head", Vector3.RIGHT, 0.22 * duck)
-		mul_rot.call("LeftUpLeg", Vector3.RIGHT, -1.05 * sit)
-		mul_rot.call("LeftLeg", Vector3.RIGHT, 1.15 * sit)
-		mul_rot.call("RightUpLeg", Vector3.RIGHT, -1.05 * sit)
-		mul_rot.call("RightLeg", Vector3.RIGHT, 1.15 * sit)
-		mul_rot.call("LeftArm", Vector3.RIGHT, -0.55 * sit)
-		mul_rot.call("RightArm", Vector3.RIGHT, -0.55 * sit)
-		skel.set_bone_pose_position(0, R["hipRest"] - Vector3(0.0, 1.8 * sit, 0.0))
-	elif kind == "mount" or kind == "exit_moto":
-		# Passa a perna por cima do banco da moto
-		var swing: float = sin(u * PI)
-		var sit: float = u if kind == "mount" else (1.0 - u)
-		var leg: String = "RightUpLeg" if side >= 0.0 else "LeftUpLeg"
-		var knee: String = "RightLeg" if side >= 0.0 else "LeftLeg"
-		mul_rot.call("Spine", Vector3.RIGHT, 0.22 * swing + 0.14 * sit)
-		mul_rot.call(leg, Vector3.FORWARD, -1.15 * side * swing)
-		mul_rot.call(leg, Vector3.RIGHT, -0.85 * swing - 0.55 * sit)
-		mul_rot.call(knee, Vector3.RIGHT, 0.95 * swing + 0.75 * sit)
-		mul_rot.call("LeftArm", Vector3.RIGHT, -0.65 * sit)
-		mul_rot.call("RightArm", Vector3.RIGHT, -0.65 * sit)
+		GState.car_pose.apply(p, S, cp)
+	elif S.get("carP", false): GState.car_pose.done(S)
